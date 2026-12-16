@@ -1,0 +1,10 @@
+site,part,percent
+site 1,fraction sand,40
+site 1,fraction silt,35
+site 1,fraction clay,25
+site 2,fraction sand,60
+site 2,fraction silt,20
+site 2,fraction clay,20
+site 3,fraction sand,25
+site 3,fraction silt,45
+site 3,fraction clay,30
