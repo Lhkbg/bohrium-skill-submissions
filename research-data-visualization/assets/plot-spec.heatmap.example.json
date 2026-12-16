@@ -1,0 +1,18 @@
+{
+  "chart": "heatmap",
+  "mode": "publication",
+  "synthetic": true,
+  "purpose": "SYNTHETIC: show agreement/disagreement structure across method-metric pairs as a matrix",
+  "selection_rationale": {
+    "chosen_reason": "One value per row-column pair; position encodes identity and annotated luminance-varying color encodes value, readable in grayscale",
+    "rejected": [
+      {"chart": "scatter", "reason": "cells are a row-column matrix, not a continuous x/y relationship"},
+      {"chart": "bar", "reason": "would lose the two-way matrix structure"}
+    ]
+  },
+  "title": "Synthetic method-metric matrix",
+  "fields": {"x": "metric", "y": "r"},
+  "heatmap": {"row_field": "method"},
+  "axes": {"x_label": "Metric", "x_unit": "unitless", "y_label": "Agreement r", "y_unit": "unitless", "x_scale": "linear", "y_scale": "linear"},
+  "export": {"journal": "nature_single", "dpi": 300, "height_mm": 70}
+}
