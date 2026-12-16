@@ -1,0 +1,10 @@
+method,metric,r
+method A,metric 1,0.9
+method A,metric 2,-0.4
+method A,metric 3,0.2
+method B,metric 1,-0.6
+method B,metric 2,0.8
+method B,metric 3,0.1
+method C,metric 1,0.3
+method C,metric 2,0.0
+method C,metric 3,-0.9
