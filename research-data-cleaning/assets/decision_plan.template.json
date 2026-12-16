@@ -1,0 +1,18 @@
+{
+  "__comment": "SYNTHETIC TEMPLATE of the decisions block to merge into rules.json after P1 profiling. Replace every placeholder from the actual workorder/dictionary; no decision may be auto_applied without an authority. codes link issue records; change_types link change-log tokens; optional fields narrows scope. resolution_class: auto_applied | needs_review | blocked.",
+  "decisions": {
+    "D-REPLACE-001": {
+      "problem": "REPLACE: the problem class this decision governs",
+      "category": "missing_semantics|units|datetime|duplicates|outliers|encoding|types",
+      "codes": ["REPLACE_ISSUE_CODE"],
+      "change_types": ["REPLACE_CHANGE_TYPE_TOKEN"],
+      "fields": ["REPLACE_MAPPED_FIELD_OR_LEAVE_EMPTY"],
+      "action": "REPLACE: the deterministic action the engine is authorized to take",
+      "authority": "REPLACE: workorder clause / dictionary row / dated human confirmation record",
+      "authority_type": "workorder|dictionary|default_policy|human_confirmation",
+      "resolution_class": "auto_applied|needs_review|blocked",
+      "evidence_refs": ["profile.json#columns.REPLACE", "task.md section/table/cell"],
+      "rationale": "REPLACE: why this action is justified and why alternatives were rejected"
+    }
+  }
+}
