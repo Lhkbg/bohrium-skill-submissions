@@ -1,0 +1,17 @@
+{
+  "chart": "stacked_bar",
+  "mode": "publication",
+  "synthetic": true,
+  "purpose": "SYNTHETIC: compare composition of three sites as parts of a 100% whole",
+  "selection_rationale": {
+    "chosen_reason": "Part-of-whole with few parts and explicit totals; stacked lengths from zero keep cross-site comparison accurate",
+    "rejected": [
+      {"chart": "pie", "reason": "angle/area are low-accuracy encodings and cross-site comparison is poor"},
+      {"chart": "bar", "reason": "grouped bars would not show the part-of-whole constraint"}
+    ]
+  },
+  "title": "Synthetic site composition",
+  "fields": {"x": "site", "y": "percent", "group": "part"},
+  "axes": {"x_label": "Site", "x_unit": "unitless", "y_label": "Share", "y_unit": "percent", "x_scale": "linear", "y_scale": "linear"},
+  "export": {"journal": "nature_single", "dpi": 300, "height_mm": 70}
+}
