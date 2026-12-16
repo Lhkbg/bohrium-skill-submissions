@@ -1,0 +1,46 @@
+{
+  "chart": "scatter",
+  "mode": "publication",
+  "synthetic": true,
+  "purpose": "SYNTHETIC demonstration of a Nature double-column canvas with publication typography floors and grayscale proof",
+  "selection_rationale": {
+    "chosen_reason": "Numeric time vs numeric response by arm; two-position encoding with redundant color/marker on a journal-fixed canvas",
+    "rejected": [
+      {"chart": "bar", "reason": "ordered trajectory, not discrete categories"},
+      {"chart": "line", "reason": "points with uncertainty are the focus; connecting lines would imply interpolation across censored gaps"}
+    ]
+  },
+  "title": "Synthetic response by arm (Nature double column)",
+  "missing_tokens": ["", "NA", "ND", "<LOD"],
+  "fields": {
+    "x": "time",
+    "y": "response",
+    "group": "arm"
+  },
+  "axes": {
+    "x_label": "Time",
+    "x_unit": "day",
+    "y_label": "Response",
+    "y_unit": "synthetic units",
+    "x_scale": "linear",
+    "y_scale": "linear"
+  },
+  "uncertainty": {
+    "field": "se",
+    "definition": "Error bars show ±1 standard error supplied in the synthetic se field",
+    "multiplier": 1
+  },
+  "censoring": {
+    "field": "record_status",
+    "observed": ["observed"],
+    "left": ["left"],
+    "right": ["right"],
+    "missing": ["missing"]
+  },
+  "export": {
+    "journal": "nature_double",
+    "dpi": 300,
+    "height_mm": 90
+  },
+  "x_tick_rotation": 0
+}
