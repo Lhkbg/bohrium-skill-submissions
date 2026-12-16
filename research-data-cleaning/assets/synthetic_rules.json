@@ -1,0 +1,124 @@
+{
+  "schema_version": "1.0",
+  "description": "SYNTHETIC example only; replace every semantic, token, key, unit, and QC rule from the actual workorder and dictionary.",
+  "aggregate_transcription": true,
+  "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+  "input": {
+    "encoding": "utf-8-sig",
+    "delimiter": ",",
+    "malformed_rows": "error"
+  },
+  "keys": {
+    "primary": ["sample_id", "analyte"]
+  },
+  "duplicates": {
+    "retention": "first",
+    "near": {
+      "keys": ["note"],
+      "compare_fields": ["value"],
+      "numeric_tolerances": {"value": "0.0001"},
+      "text_casefold": true,
+      "match_missing": false
+    }
+  },
+  "fields": {
+    "sample_id": {
+      "source": "sample_id",
+      "type": "string",
+      "semantic_role": "declared synthetic record key",
+      "required": true,
+      "trim": true
+    },
+    "analyte": {
+      "source": "analyte",
+      "type": "categorical",
+      "allowed_values": ["A", "B"],
+      "casefold": false,
+      "required": true
+    },
+    "value": {
+      "source": "result",
+      "type": "decimal",
+      "semantic_role": "published synthetic aggregate cell, not a raw replicate",
+      "unit_field": "unit",
+      "target_unit": "g/kg",
+      "unit_conversions": {
+        "mg/kg": {"factor": "0.001", "offset": "0"},
+        "g/kg": {"factor": "1", "offset": "0"}
+      },
+      "decimal_places": 4,
+      "rounding": "ROUND_HALF_EVEN",
+      "min": "0",
+      "max": "5000",
+      "out_of_range_severity": "warning"
+    },
+    "batch": {
+      "source": "batch",
+      "type": "string"
+    },
+    "note": {
+      "source": "comment",
+      "type": "string",
+      "trim": true,
+      "unicode_normalize": "NFC"
+    },
+    "optional": {
+      "source": "optional",
+      "type": "string"
+    },
+    "collected_at": {
+      "source": "collected_at",
+      "type": "datetime",
+      "semantic_role": "synthetic collection timestamp; naive local time declared as Asia/Shanghai, normalized to UTC",
+      "datetime_format": "%Y-%m-%d %H:%M",
+      "source_timezone": "Asia/Shanghai",
+      "target_timezone": "UTC"
+    }
+  },
+  "diagnostics": {
+    "iqr": {
+      "fields": ["value"],
+      "k": "1.5",
+      "min_n": 4
+    }
+  },
+  "decisions": {
+    "D-MISSING-SEMANTICS": {
+      "problem": "result column mixes missing, ND, censored and true zero",
+      "category": "missing_semantics",
+      "codes": ["missing_value", "classified_not_detected", "classified_below_limit", "classified_above_limit", "classified_not_applicable"],
+      "fields": ["value"],
+      "action": "classify by declared tokens; leave nonvalue cleaned cells empty; keep qualifiers/limits separate",
+      "authority": "SYNTHETIC workorder section 1 (declared token semantics)",
+      "authority_type": "workorder",
+      "resolution_class": "auto_applied",
+      "evidence_refs": ["profile.json#columns.result", "synthetic dictionary row value"],
+      "rationale": "declared semantics make classification deterministic; no imputation"
+    },
+    "D-UNIT": {
+      "problem": "result reported in mg/kg and g/kg; target g/kg",
+      "category": "units",
+      "change_types": ["unit_conversion", "numeric_format"],
+      "fields": ["value"],
+      "action": "exact decimal factor/offset conversion to g/kg with 4 decimal places ROUND_HALF_EVEN",
+      "authority": "SYNTHETIC workorder section 2 (unit table)",
+      "authority_type": "workorder",
+      "resolution_class": "auto_applied",
+      "evidence_refs": ["synthetic dictionary row value"],
+      "rationale": "factors are exact decimal strings; conversion reversible via recorded parameters"
+    },
+    "D-OUTLIER": {
+      "problem": "IQR fence flags require physical-bound and source verification",
+      "category": "outliers",
+      "codes": ["iqr_outlier_flag"],
+      "fields": ["value"],
+      "action": "retain value unchanged; flag for human confirmation against physical bounds and source",
+      "authority": "SYNTHETIC workorder section 3 (outlier disposition requires confirmation)",
+      "authority_type": "workorder",
+      "resolution_class": "needs_review",
+      "evidence_refs": ["profile.json numeric_summary_descriptive"],
+      "rationale": "a distribution flag alone is not authority to drop or cap"
+    }
+  },
+  "extra_fields": "preserve"
+}
