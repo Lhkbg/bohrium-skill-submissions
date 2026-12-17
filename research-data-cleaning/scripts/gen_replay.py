@@ -70,7 +70,9 @@ def main():
         a.output_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             rules = Path(tmp) / "frozen_rules.json"
-            rules.write_text(RULES_JSON, encoding="utf-8")
+            # Write the frozen rules as exact UTF-8 bytes: text mode would translate LF to CRLF
+            # on Windows, changing the rules sha256 cited in decisions.csv and breaking replay.
+            rules.write_bytes(RULES_JSON.encode("utf-8"))
             proc = subprocess.run([sys.executable, str(a.engine), "--input", str(a.input),
                                    "--rules", str(rules), "--output-dir", str(a.output_dir),
                                    "--case-id", CASE_ID], capture_output=True, text=True)
@@ -139,7 +141,7 @@ python3 "$SCRIPTS/make_report.py" --output-dir "$OUT" --profile "$OUT/profile/pr
 python3 "$(dirname "$0")/replay_cleaning.py" --input "$INPUT" --engine "$SCRIPTS/clean_csv.py" --output-dir "$OUT/replay_check"
 echo "run_all complete: $OUT"
 """
-        (out / "run_all.sh").write_text(run_all, encoding="utf-8")
+        (out / "run_all.sh").write_bytes(run_all.encode("utf-8"))
         print(json.dumps({"status": "replay_kit_written", "core_artifacts_frozen": len(expected), "output_dir": str(out)}, ensure_ascii=False))
         return 0
     except (OSError, ValueError, KeyError) as exc:

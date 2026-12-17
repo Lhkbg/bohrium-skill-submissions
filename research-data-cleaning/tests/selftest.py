@@ -88,6 +88,64 @@ def main() -> int:
         review_issues = {i["issue_id"] for i in issues if i["resolution_class"] in {"needs_review", "blocked"}}
         check("review queue covers exactly the review issues", review_issues == {q["issue_id"] for q in queue} and len(queue) == 3)
         check("queue entries carry options and conservative action", all(q["options_json"] and q["conservative_action"] for q in queue))
+        # Edge cases: unknown unit, conflicting primary key, output contract mapping.
+        unit_csv = tmp / "edge_unit.csv"
+        unit_csv.write_text("id,val,unit\n1,5.0,mg/kg\n2,7.0,ug/mL\n", encoding="utf-8")
+        unit_rules = tmp / "edge_unit_rules.json"
+        unit_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "tokens": {"missing_tokens": ["", "NA"]},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "unit_field": "unit", "target_unit": "g/kg",
+                               "unit_conversions": {"mg/kg": {"factor": "0.000001", "offset": "0"}},
+                               "decimal_places": 6, "rounding": "ROUND_HALF_EVEN"}},
+            "duplicates": {"retention": "keep_all"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", unit_csv, "--rules", unit_rules,
+                   "--output-dir", tmp / "edge_unit_out", "--case-id", "selftest-unit")
+        unit_rows = {r["__source_row"]: r for r in read_csv(tmp / "edge_unit_out" / "cleaned.csv")} if proc.returncode == 0 else {}
+        unit_issues = read_csv(tmp / "edge_unit_out" / "issues.csv") if proc.returncode == 0 else []
+        unit_result = json.loads((tmp / "edge_unit_out" / "result.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("unknown unit stays empty with needs_review, not guessed",
+              proc.returncode == 0 and unit_rows.get("2", {}).get("val") == ""
+              and unit_rows.get("2", {}).get("val__qc_status") == "invalid_unit"
+              and any(i["code"] == "unknown_unit" and i["resolution_class"] == "needs_review" for i in unit_issues)
+              and unit_result.get("status") == "completed_with_errors")
+        conf_csv = tmp / "edge_conflict.csv"
+        conf_csv.write_text("id,val\n1,1.0\n1,2.0\n", encoding="utf-8")
+        conf_rules = tmp / "edge_conflict_rules.json"
+        conf_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "tokens": {"missing_tokens": ["", "NA"]},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "decimal_places": 2}},
+            "duplicates": {"retention": "first"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", conf_csv, "--rules", conf_rules,
+                   "--output-dir", tmp / "edge_conflict_out", "--case-id", "selftest-conflict")
+        conf_rows = read_csv(tmp / "edge_conflict_out" / "cleaned.csv") if proc.returncode == 0 else []
+        conf_issues = read_csv(tmp / "edge_conflict_out" / "issues.csv") if proc.returncode == 0 else []
+        conf_dups = read_csv(tmp / "edge_conflict_out" / "duplicates.csv") if proc.returncode == 0 else []
+        check("conflicting key duplicates retained, not silently collapsed",
+              proc.returncode == 0 and len(conf_rows) == 2
+              and any(i["code"] == "primary_key_conflict" and i["severity"] == "error" for i in conf_issues)
+              and any(d.get("conflict_fields") == '["val"]' for d in conf_dups))
+        contract_bad = tmp / "contract_missing.json"
+        contract_bad.write_text(json.dumps({"fields": ["case_id", "status", "summary", "deliverable_not_present"]}), encoding="utf-8")
+        val_bad = run("validate_outputs.py", "--output-dir", ok, "--case-id", "selftest", "--result-contract", contract_bad)
+        contract_ok = tmp / "contract_ok.json"
+        contract_ok.write_text(json.dumps({"fields": ["case_id", "status", "summary"]}), encoding="utf-8")
+        val_ok = run("validate_outputs.py", "--output-dir", ok, "--case-id", "selftest", "--result-contract", contract_ok)
+        check("result contract rejects missing fields and accepts present ones",
+              val_bad.returncode == 1 and val_ok.returncode == 0)
         # P4 report reconciliation and P5 replay.
         rep = run("make_report.py", "--output-dir", ok, "--profile", tmp / "profile" / "profile.json")
         report_text = (ok / "cleaning_report.md").read_text(encoding="utf-8") if rep.returncode == 0 else ""

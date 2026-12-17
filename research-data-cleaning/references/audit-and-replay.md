@@ -72,11 +72,14 @@ Refuses (exit 1) if the rules file or any core artifact hash differs from the ma
 — a tampered run is never packaged. Otherwise writes into OUT:
 
 - `replay_cleaning.py`: self-contained; embeds the frozen rules JSON, input/engine
-  SHA-256 and expected hashes of the nine core artifacts. Reruns the engine and
-  compares every core artifact byte-for-byte; writes `replay_report.json`
-  (`verified`, per-file checks, mismatches). Exit 0 verified / 1 mismatch / 2 cannot
-  run. `manifest.json`/`result.json` are excluded from comparison because they carry
-  absolute provenance paths; the nine core artifacts are path-independent.
+  SHA-256 and expected hashes of the nine core artifacts. The frozen rules are written
+  back as exact UTF-8 bytes (not text mode) so a Windows LF→CRLF newline translation
+  cannot change the rules sha256 cited in `decisions.csv` and break byte-replay.
+  Reruns the engine and compares every core artifact byte-for-byte; writes
+  `replay_report.json` (`verified`, per-file checks, mismatches). Exit 0 verified /
+  1 mismatch / 2 cannot run. `manifest.json`/`result.json` are excluded from comparison
+  because they carry absolute provenance paths; the nine core artifacts are
+  path-independent.
 - `run_all.sh`: one command for profile → clean → validate → report → replay:
   `bash run_all.sh [OUT_DIR] [SKILL_SCRIPTS_DIR]` (defaults embedded at generation).
 
