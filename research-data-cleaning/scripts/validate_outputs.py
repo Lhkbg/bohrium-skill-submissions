@@ -127,9 +127,11 @@ def main(argv=None) -> int:
                 failures.append(f"raw_values does not exactly preserve input; missing={missing}, changed={changed}, extra={sorted(set(exported)-set(original))[:5]}")
             if quality.get("input_rows") != len(original_records):
                 failures.append("quality input_rows differs from original CSV")
+        rules = None
         if args.rules:
             if cleaner.sha256_file(args.rules.resolve(strict=True)) != manifest["rules"]["sha256"]:
                 failures.append("rules SHA-256 differs from manifest")
+            rules = cleaner.validate_rules(read_json(args.rules.resolve(strict=True)))
         # Every retained observation must agree with the actual wide cleaned row.
         raw_lookup = {(row["source_row"], row["field"]): row["raw_value"] for row in tables["raw_values.csv"][1]}
         if len(raw_lookup) != len(tables["raw_values.csv"][1]):
@@ -152,11 +154,71 @@ def main(argv=None) -> int:
                 failures.append(f"nonretained observation still in cleaned.csv: row {source_row}")
             if is_retained:
                 wide = cleaned_rows[source_row]
-                for obs_key, wide_key in (("cleaned_value", field), ("cleaned_status", field + "__qc_status"), ("qualifier", field + "__qualifier"), ("limit_value", field + "__limit_value")):
-                    if wide.get(wide_key) != observation[obs_key]:
+                pairs = [("cleaned_value", field), ("cleaned_status", field + "__qc_status"),
+                         ("qualifier", field + "__qualifier"), ("limit_value", field + "__limit_value")]
+                if (field + "__exact") in wide:
+                    pairs.append(("exact_value", field + "__exact"))
+                for obs_key, wide_key in pairs:
+                    if wide.get(wide_key) != observation.get(obs_key, ""):
                         failures.append(f"observation/wide mismatch row {source_row}, field {field}, {obs_key}")
             if raw_lookup.get((source_row, observation["source_field"])) != observation["raw_value"]:
                 failures.append(f"observation raw provenance mismatch row {source_row}, field {field}")
+        # __analysis_include / __analysis_reason_code must be recomputable from the
+        # exported issues and observations (non-destructive filter, never a delete).
+        blocking_codes = {"primary_key_conflict", "missing_primary_key"}
+        blocking_statuses = {"invalid_storage", "invalid_unit", "suspected_sentinel", "excluded_physical_violation"}
+        row_blockers: dict[str, set] = {}
+        for issue in tables["issues.csv"][1]:
+            if issue.get("code") in blocking_codes:
+                for token in str(issue.get("source_row", "")).split(";"):
+                    if token.strip():
+                        row_blockers.setdefault(token.strip(), set()).add(issue["code"])
+        status_blockers: dict[str, set] = {}
+        for observation in tables["observations.csv"][1]:
+            if observation.get("retained") == "true" and observation.get("cleaned_status") in blocking_statuses:
+                status_blockers.setdefault(observation["source_row"], set()).add(observation["cleaned_status"])
+        for source_row, wide in cleaned_rows.items():
+            expected = row_blockers.get(source_row, set()) | status_blockers.get(source_row, set())
+            expected_include = "false" if expected else "true"
+            actual_reason = wide.get("__analysis_reason_code", "")
+            actual_reasons = set(actual_reason.split(";")) if actual_reason and actual_reason != "ok" else set()
+            if wide.get("__analysis_include") != expected_include or actual_reasons != expected:
+                failures.append(f"__analysis_include mismatch row {source_row}: flag={wide.get('__analysis_include')!r} reason={actual_reason!r}, expected flag={expected_include!r} reasons={sorted(expected)}")
+        # Decimal round-trip check: raw literal x factor + offset must equal the exported
+        # exact_value, and cleaned_value must equal the declared rounding of that exact value.
+        if rules is not None:
+            from decimal import Decimal, InvalidOperation, localcontext
+            for observation in tables["observations.csv"][1]:
+                field_name = observation["field"]
+                spec = (rules.get("fields") or {}).get(field_name)
+                if not spec or spec.get("type") not in {"decimal", "integer"}:
+                    continue
+                exact = observation.get("exact_value") or ""
+                if not exact:
+                    continue
+                text = observation["raw_value"]
+                match = cleaner.QUALIFIER_PREFIX_RE.match(text)
+                if match:
+                    text = match.group(2)
+                norm_text = cleaner.normalize_number_text(text.strip(), spec)
+                if not cleaner.NUMBER_RE.match(norm_text):
+                    continue
+                try:
+                    raw_dec = Decimal(norm_text)
+                    factor = Decimal(observation["conversion_factor"] or "1")
+                    offset = Decimal(observation["conversion_offset"] or "0")
+                    with localcontext() as context:
+                        context.prec = 100
+                        computed = raw_dec * factor + offset
+                        exact_dec = Decimal(exact)
+                        expected_clean = cleaner.format_decimal(cleaner.round_decimal(exact_dec, spec, source_text=norm_text))
+                except (InvalidOperation, ValueError) as exc:
+                    failures.append(f"round-trip check could not parse row {observation['source_row']} field {field_name}: {exc}")
+                    continue
+                if computed != exact_dec:
+                    failures.append(f"round-trip mismatch row {observation['source_row']} field {field_name}: raw*factor+offset={computed}, exact_value={exact}")
+                if observation.get("cleaned_value") and observation["cleaned_value"] != expected_clean:
+                    failures.append(f"cleaned_value deviates from rounded exact_value row {observation['source_row']} field {field_name}: cleaned={observation['cleaned_value']!r}, expected={expected_clean!r}")
         recomputed = cleaner.compute_quality(output, derived_input_rows)
         if recomputed != quality:
             different = [key for key in sorted(set(recomputed) | set(quality)) if recomputed.get(key) != quality.get(key)]

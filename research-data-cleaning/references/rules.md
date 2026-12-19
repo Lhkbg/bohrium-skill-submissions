@@ -21,7 +21,9 @@ A rule file must state this exact sequence in `workorder`; the engine rejects re
 
 ## Fields and tokens
 
-`fields` is an insertion-ordered object keyed by output name. Each field supports:
+`fields` is an insertion-ordered object keyed by output name. Output names may use Unicode letters/digits/`_`/`.`/`-` (e.g. `编号`, `结果`), must start with a letter, be at most 64 chars, and contain no spaces or leading underscore; generated suffixes (`__qc_status`, `__qualifier`, `__limit_value`, numeric `__exact`) and reserved columns (`__source_row`, `__analysis_include`, `__analysis_reason_code`) cannot be shadowed. Unmapped input columns that collide with any generated output name are rejected (exit 2); map them or set `extra_fields: "drop"`.
+
+Each field supports:
 
 | Key | Meaning |
 |---|---|
@@ -37,7 +39,7 @@ A rule file must state this exact sequence in `workorder`; the engine rejects re
 | `allowed_values`, `casefold` | Categorical domain and case-insensitive membership. Invalid categories become `invalid_storage`. |
 | `decimal_separator`, `thousands_separator` | Explicit `.`/`,` numeric storage conventions; distinct and applied before strict numeric parsing. |
 
-Global token categories are `missing_tokens`, `not_detected_tokens`, `below_limit_tokens`, `above_limit_tokens`, `invalid_tokens`, and `not_applicable_tokens`. Matching is exact after trimming and Unicode case folding. Ambiguous tokens in two categories are rejected. Defaults are examples of common storage conventions, not universal scientific semantics: override them when the dictionary says otherwise. In particular, do not treat `NA`, zero, blank, `ND`, and `<LOD` as interchangeable.
+Global token categories are `missing_tokens`, `not_detected_tokens`, `below_limit_tokens`, `above_limit_tokens`, `invalid_tokens`, `not_applicable_tokens`, and `suspected_sentinel_tokens` (default `-999`, `-9999`, `9999`, `-99999`, `99999`). Matching is exact after trimming and Unicode case folding. Ambiguous tokens in two categories are rejected. Defaults are examples of common storage conventions, not universal scientific semantics: override them when the dictionary says otherwise. In particular, do not treat `NA`, zero, blank, `ND`, and `<LOD` as interchangeable. `suspected_sentinel_tokens` is a safety net, not a declaration: matching cells become status `suspected_sentinel` (empty, error issue, `needs_review`); declare them in `missing_tokens` to make the meaning authoritative, or set `suspected_sentinel_tokens: []` if the literal is a real value. Whitespace-only cells are trimmed to empty and classified `missing` (profiling reports `whitespace_only_cells`).
 
 For numeric cells, exact `<`, `<=`, `≤`, `>`, `>=`, and `≥` qualifiers followed by a finite decimal are parsed deterministically. The qualifier and threshold are stored separately. Censored values do not receive a substituted numeric measurement.
 
@@ -63,21 +65,25 @@ Numeric fields may declare one fixed `unit` or a `unit_field`, never both. `targ
 
 `target_value = source_value × factor + offset`
 
-Use enough decimal digits for exact factors; calculations use `decimal.Decimal`, not binary floats. Identity is implicit only when source and target strings are identical and no explicit mapping exists. Unknown, blank, or unmapped units produce `invalid_unit`, an error issue, and an empty cleaned value. Units are case-sensitive by design; declare aliases explicitly only when justified.
+Use enough decimal digits for exact factors; calculations use `decimal.Decimal`, not binary floats. Units are NFKC-normalized and the micro sign U+00B5 folds to Greek mu U+03BC before lookup (`µg/mL` == `μg/mL`); other aliases (e.g. `ug/mL` without mu, `mg/L` vs `mg/kg` needing density) are NOT guessed: declare them in `unit_conversions` (factor `1` for physical identity) or they produce `invalid_unit`. Unknown, blank, or unmapped units produce `invalid_unit`, an error issue, and an empty cleaned value.
 
 Choose one output precision rule per numeric field:
 
 - `decimal_places`: integer 0–30, fixed decimal places;
-- `significant_figures`: integer 1–30;
+- `significant_figures`: integer 1–30, or `"preserve"` (round the converted value to the significant figures of the source literal; recommended for unit conversions so precision is not silently lost);
 - neither: canonical non-exponential decimal formatting without significant-digit rounding.
+
+Every numeric field also emits `<field>__exact` (and `observations.csv` column `exact_value`): the unrounded Decimal conversion result as a plain decimal string. `cleaned` keeps the declared precision; consumers needing full precision use `__exact`/`exact_value`. The validator independently checks `raw × factor + offset == exact_value` and `cleaned == round(exact_value)` when `--input/--rules` are supplied. Example: `1.2345 mg/kg` with factor `0.001` gives exact `0.0012345`; `significant_figures: "preserve"` keeps `0.0012345` (5 sig figs) instead of rounding to `0.0012`. The data dictionary decides the rounding mode (e.g. Chinese lab standards may require `ROUND_HALF_UP` instead of the default `ROUND_HALF_EVEN`).
 
 `rounding` defaults to `ROUND_HALF_EVEN`; all supported Decimal rounding modes are listed in the script validation. Explicit precision preserves trailing zeros. Limits are converted with the same factor/offset but are **not rounded to measurement precision**, preventing a small nonzero LOD from becoming a displayed zero. Their raw qualified cell also remains available.
 
-Optional `min` and `max` are inclusive QC bounds applied to the converted, rounded value. `out_of_range_severity` is `warning` or `error`; out-of-range values are retained and flagged, not deleted or clipped.
+Optional `min` and `max` are inclusive QC bounds applied to the converted, rounded value. `out_of_range_severity` is `warning` or `error`. `out_of_range_action` is `flag` (default: value retained and flagged) or `exclude` (only where the workorder authorizes exclusion as a hard physical/QC bound): with `exclude` the cleaned cell is emptied with status `excluded_physical_violation`, exact value/limit/raw stay in logs, and the issue remains `needs_review`. No value is ever clipped/capped by a bound.
+
+`authority_type` may be `"standard"` for physical-identity normalizations that do not change meaning (trim, NFKC, full-width digits, Unicode minus, micro-sign folding, declared unit identity). Standard-authority decisions still need a truthful `authority` text (e.g. "SI unit identity; ISO 8601").
 
 ## Datetime normalization
 
-`datetime` fields parse with the declared `datetime_format` only; a mismatch is `invalid_storage` (`invalid_datetime_storage`), never a guess. A naive parsed value receives `source_timezone` when declared. Converting a naive value to `target_timezone` without a declared `source_timezone` (or `%z` in the pattern) is `invalid_storage` (`ambiguous_timezone`), because the intended instant is unknown. Aware values convert with `zoneinfo` (DST-aware). Output is `datetime.isoformat()` (ISO 8601); the raw string, format, and zone pair remain in `observations.csv` (`datetime_format`, `timezone_from`, `timezone_to`) and the change log. No date is inferred from dtype or locale.
+`datetime` fields parse with the declared `datetime_format` (a single strict strptime pattern) or `datetime_formats` (ordered list of declared patterns; first match wins and the chosen pattern is recorded in `observations.csv.datetime_format`). A value matching none is `invalid_storage` (`invalid_datetime_storage`), never a guess. Ambiguous day/month order is not auto-detected; declare the pattern. A naive parsed value receives `source_timezone` when declared. Converting a naive value to `target_timezone` without a declared `source_timezone` (or `%z` in the pattern) is `invalid_storage` (`ambiguous_timezone`), because the intended instant is unknown. Aware values convert with `zoneinfo` (DST-aware). Output is `datetime.isoformat()` (ISO 8601); the raw string, format, and zone pair remain in `observations.csv` (`datetime_format`, `timezone_from`, `timezone_to`) and the change log. No date is inferred from dtype or locale.
 
 ## Distribution diagnostics (flag-only)
 
@@ -85,7 +91,7 @@ Optional `diagnostics.iqr` declares numeric `fields`, a fence multiplier `k` (de
 
 ## Duplicate and conflict rules
 
-`keys.primary` lists mapped fields forming the declared exact key. Blank key components are errors and are not grouped. Exact-key groups compare all cleaned output fields and generated QC fields:
+`keys.primary` lists mapped fields forming the declared key. Optional `keys.normalize` (ordered list from `strip`, `nfkc`, `casefold`, `collapse_ws`, `strip_zero_width`) normalizes each key component before grouping; the normalized key is written to `duplicates.csv.key_json` and records remain in evidence. Blank key components (before or after normalization) are errors and are not grouped. Duplicate grouping runs AFTER unit conversion and precision normalization, so `5 mg/L` and `5 µg/mL` that convert to the same target value are grouped. Exact-key groups compare all mapped fields (key fields excluded from conflict detection; generated `__` columns excluded):
 
 - `duplicates.retention: "keep_all"` flags and retains every row;
 - `"first"` / `"last"` collapses only a group with **no cleaned-field conflicts**;
@@ -106,12 +112,12 @@ Default triage (overridable only by an explicit decision, never the no-imputatio
 
 | File | Contract |
 |---|---|
-| `cleaned.csv` | Retained wide rows; `__source_row`, cleaned values, per-field `__qc_status`, `__qualifier`, and `__limit_value`. Unmapped source fields are preserved by default. |
+| `cleaned.csv` | Retained wide rows; `__source_row`, `__analysis_include` (`true`/`false`), `__analysis_reason_code` (`ok` or blocking codes), cleaned values, per-field `__qc_status`, `__qualifier`, `__limit_value`, and (numeric fields) `__exact`. Unmapped source fields are preserved by default. `__analysis_include=false` marks rows needing review (invalid/sentinel/excluded values or key conflict) without deleting them. |
 | `raw_values.csv` | Long representation of every original source cell. |
-| `observations.csv` | Long mapped-cell provenance, statuses, units, exact conversion parameters, datetime format/timezone pair, retention, duplicate groups. |
+| `observations.csv` | Long mapped-cell provenance, statuses, units, conversion parameters, unrounded `exact_value`, datetime format/timezone pair, retention, duplicate groups. |
 | `change_log.csv` | Deterministic `change_id`, row/field, raw/clean values, conversion, rule path, detail, and `decision_id` linkage (semicolon-joined per change-type token). `field="*"` denotes row-level duplicate removal. |
 | `issues.csv` | Deterministic `issue_id`, severity, dataset/row/field scope, code, raw evidence JSON, resolution, `decision_id`, and `resolution_class`. |
-| `duplicates.csv` | Exact/near groups and conflict/retention evidence. |
+| `duplicates.csv` | Exact/near groups, conflict/retention evidence and `retention_reason`. |
 | `decisions.csv` | Executed decision ledger: explicit + synthesized defaults, origin, authority chain, resolution class. |
 | `review_queue.csv` | Exactly the needs_review/blocked issues; conservative action, options, required evidence, status open. |
 | `quality_report.json` | Counts recomputed by reading actual exported cleaned data and logs, including resolution-class, decision and review-queue counts; no means, population variance, experimental uncertainty, or other inference from aggregate transcriptions. |
@@ -137,4 +143,13 @@ python3 scripts/validate_outputs.py --output-dir /path/run \
   --input /path/source.csv --rules /path/rules.json --case-id 'exact-case-id'
 ```
 
-The validator checks artifact references, output/source hashes, every raw cell when `--input` is supplied, observation/wide-table consistency, duplicate accounting, and recomputed quality counts. It exits 0 for valid artifacts, 1 for validation failures, and 2 when validation cannot complete. `--fail-on-severity error|warning` additionally enforces QC severity. `--result-contract` accepts a JSON string array, `{ "fields": [...] }`, or JSON Schema `{ "required": [...] }` and checks required top-level result fields; map more complex case-specific contracts in the runtime agent.
+The validator checks artifact references, output/source hashes, every raw cell when `--input` is supplied, observation/wide-table consistency (including `exact_value`/`__exact`), recomputed `__analysis_include`/`__analysis_reason_code`, duplicate accounting, and recomputed quality counts. It exits 0 for valid artifacts, 1 for validation failures, and 2 when validation cannot complete. `--fail-on-severity error|warning` additionally enforces QC severity. `--result-contract` accepts a JSON string array, `{ "fields": [...] }`, or JSON Schema `{ "required": [...] }` and checks required top-level result fields; map more complex case-specific contracts in the runtime agent.
+
+
+## v3 additions quick reference
+
+- **Statuses added**: `suspected_sentinel` (token matched; empty; error issue, `needs_review`), `excluded_physical_violation` (`out_of_range_action: "exclude"` and bound violated).
+- **Rule keys added**: `keys.normalize`; `duplicates.retention: "most_complete"`; `out_of_range_action: "flag"|"exclude"`; `significant_figures: "preserve"`; `datetime_formats: [...]`; token category `suspected_sentinel_tokens`; `authority_type: "standard"`.
+- **Numeric parsing**: NFKC full-width digits/separators and Unicode minus U+2212 accepted in numeric literals; raw text is never altered.
+- **Review-queue additions**: `suspected_sentinel` has explicit conservative options; out-of-range issues keep `needs_review` unless an explicit decision is declared.
+- **Companion artifacts (separate scripts, not core hashed files)**: `field_issue_list.csv`, `chart_recommendations.csv`, `imputation_policy.csv`, `outlier_decisions.csv`, `downstream_readiness.json/.md`, `accounting_waterfall.json/.csv`, `cleaned.schema.json` (P4 companion `downstream_readiness.py`); optional authorized `imputed.csv`/`imputation_report.json` (`apply_imputation.py`); `crosstable_key_map.csv`/`crosstable_alignment.json` (`align_tables.py`, alignment only); `db_field_catalog.csv`/`db_schema.json` (`sqlite_catalog.py`, read-only); `draft_rules.json`/`draft_rules.meta.json` (`draft_rules.py`).

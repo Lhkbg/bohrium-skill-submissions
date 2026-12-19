@@ -15,7 +15,8 @@
     "below_limit_tokens": ["<LOD", "<LOQ", "BD", "below limit"],
     "above_limit_tokens": [">ULOQ", "above limit"],
     "invalid_tokens": ["#VALUE!", "#REF!", "#DIV/0!", "#NUM!", "#NAME?"],
-    "not_applicable_tokens": ["not applicable"]
+    "not_applicable_tokens": ["not applicable"],
+    "suspected_sentinel_tokens": ["-999", "-9999", "9999", "-99999", "99999"]
   },
   "keys": {"primary": ["record_id"]},
   "duplicates": {

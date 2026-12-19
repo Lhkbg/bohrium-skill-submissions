@@ -52,11 +52,11 @@ def main() -> int:
             print(proc.stderr)
             return 2
         cleaned = {row["__source_row"]: row for row in read_csv(ok / "cleaned.csv")}
-        check("true zero retained as numeric zero", cleaned["4"]["value"] == "0.0000" and cleaned["4"]["value__qc_status"] == "true_zero")
+        check("true zero retained as numeric zero", cleaned["4"]["value"] == "0" and cleaned["4"]["value__qc_status"] == "true_zero")
         check("ND is empty, not zero", cleaned["2"]["value"] == "" and cleaned["2"]["value__qc_status"] == "not_detected")
         check("censored limit kept unrounded and separate", cleaned["3"]["value"] == "" and cleaned["3"]["value__qualifier"] == "<" and cleaned["3"]["value__limit_value"] == "0.000010")
-        check("unit conversion mg/kg -> g/kg exact", cleaned["1"]["value"] == "0.0012")
-        check("identity unit conversion does not rescale", cleaned["5"]["value"] == "2.0000")
+        check("unit conversion mg/kg -> g/kg keeps all source significant figures", cleaned["1"]["value"] == "0.0012345" and cleaned["1"]["value__exact"] == "0.0012345")
+        check("identity unit conversion does not rescale", cleaned["5"]["value"] == "2.000")
         check("invalid datetime left empty with error status", cleaned["7"]["collected_at"] == "" and cleaned["7"]["collected_at__qc_status"] == "invalid_storage")
         check("datetime normalized to UTC ISO 8601", cleaned["1"]["collected_at"] == "2024-03-01T00:00:00+00:00")
         check("conflict-free exact duplicate collapsed", len(cleaned) == 8 and "6" not in cleaned)
@@ -65,7 +65,7 @@ def main() -> int:
         check("datetime provenance recorded", any(r["field"] == "collected_at" and r["timezone_from"] == "Asia/Shanghai" and r["timezone_to"] == "UTC" for r in obs))
         quality = json.loads((ok / "quality_report.json").read_text(encoding="utf-8"))
         check("IQR diagnostic flags the synthetic outlier only", quality["issue_code_counts"].get("iqr_outlier_flag") == 1)
-        check("flagged outlier value retained unchanged", cleaned["9"]["value"] == "50.0000")
+        check("flagged outlier value retained unchanged", cleaned["9"]["value"] == "50.0")
         issues = read_csv(ok / "issues.csv")
         check("near duplicate retained with evidence", any(r["code"] == "near_duplicate" for r in issues))
         val = run("validate_outputs.py", "--output-dir", ok, "--input", ROOT / "assets/synthetic_input.csv",
@@ -100,7 +100,7 @@ def main() -> int:
             "keys": {"primary": ["id"]},
             "fields": {"id": {"type": "string", "required": True},
                        "val": {"source": "val", "type": "decimal", "unit_field": "unit", "target_unit": "g/kg",
-                               "unit_conversions": {"mg/kg": {"factor": "0.000001", "offset": "0"}},
+                               "unit_conversions": {"mg/kg": {"factor": "0.001", "offset": "0"}},
                                "decimal_places": 6, "rounding": "ROUND_HALF_EVEN"}},
             "duplicates": {"retention": "keep_all"},
             "extra_fields": "preserve",
@@ -146,6 +146,99 @@ def main() -> int:
         val_ok = run("validate_outputs.py", "--output-dir", ok, "--case-id", "selftest", "--result-contract", contract_ok)
         check("result contract rejects missing fields and accepts present ones",
               val_bad.returncode == 1 and val_ok.returncode == 0)
+        # v3 edge cases: suspected sentinel, key normalization + most_complete, exclusion, datetime_formats.
+        sent_csv = tmp / "sentinel.csv"
+        sent_csv.write_text("id,val\n1,-999\n2,5.25\n3,NA\n", encoding="utf-8")
+        sent_rules = tmp / "sentinel_rules.json"
+        sent_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "decimal_places": 2}},
+            "duplicates": {"retention": "keep_all"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", sent_csv, "--rules", sent_rules,
+                   "--output-dir", tmp / "sent_out", "--case-id", "selftest-sentinel")
+        sent_rows = {r["__source_row"]: r for r in read_csv(tmp / "sent_out" / "cleaned.csv")} if proc.returncode == 0 else {}
+        sent_issues = read_csv(tmp / "sent_out" / "issues.csv") if proc.returncode == 0 else []
+        sent_queue = read_csv(tmp / "sent_out" / "review_queue.csv") if proc.returncode == 0 else []
+        check("suspected sentinel -999 left empty and queued, not silently accepted",
+              proc.returncode == 0 and sent_rows.get("1", {}).get("val") == ""
+              and sent_rows.get("1", {}).get("val__qc_status") == "suspected_sentinel"
+              and sent_rows.get("2", {}).get("val") == "5.25"
+              and any(i["code"] == "suspected_sentinel" and i["resolution_class"] == "needs_review" for i in sent_issues)
+              and any(q["code"] == "suspected_sentinel" for q in sent_queue))
+        norm_csv = tmp / "keynorm.csv"
+        norm_csv.write_text("id,val,note\n S01 ,1.0,\ns01,1.0,keep-me\n", encoding="utf-8")
+        norm_rules = tmp / "keynorm_rules.json"
+        norm_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "keys": {"primary": ["id"], "normalize": ["strip", "casefold"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "decimal_places": 2},
+                       "note": {"type": "string"}},
+            "duplicates": {"retention": "most_complete"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", norm_csv, "--rules", norm_rules,
+                   "--output-dir", tmp / "norm_out", "--case-id", "selftest-keynorm")
+        norm_rows = read_csv(tmp / "norm_out" / "cleaned.csv") if proc.returncode == 0 else []
+        norm_dups = read_csv(tmp / "norm_out" / "duplicates.csv") if proc.returncode == 0 else []
+        check("normalized keys dedupe and most_complete keeps the complete row with reason",
+              proc.returncode == 0 and len(norm_rows) == 1 and norm_rows[0]["note"] == "keep-me"
+              and any(d["kind"] == "primary_exact" and "most_complete" in (d.get("retention_reason") or "") for d in norm_dups))
+        range_csv = tmp / "range.csv"
+        range_csv.write_text("id,val\n1,12.5\n2,5.0\n", encoding="utf-8")
+        range_rules = tmp / "range_rules.json"
+        range_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "decimal_places": 2,
+                               "min": "0", "max": "10", "out_of_range_action": "exclude"}},
+            "duplicates": {"retention": "keep_all"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", range_csv, "--rules", range_rules,
+                   "--output-dir", tmp / "range_out", "--case-id", "selftest-range")
+        range_rows = {r["__source_row"]: r for r in read_csv(tmp / "range_out" / "cleaned.csv")} if proc.returncode == 0 else {}
+        range_issues = read_csv(tmp / "range_out" / "issues.csv") if proc.returncode == 0 else []
+        check("out_of_range_action=exclude empties only the violating cell and keeps exact evidence",
+              proc.returncode == 0 and range_rows.get("1", {}).get("val") == ""
+              and range_rows.get("1", {}).get("val__qc_status") == "excluded_physical_violation"
+              and range_rows.get("1", {}).get("val__exact") == "12.5"
+              and range_rows.get("2", {}).get("val") == "5.00"
+              and any(i["code"] == "above_qc_range" for i in range_issues))
+        dt_csv = tmp / "dtfmt.csv"
+        dt_csv.write_text("id,ts\n1,2024-03-01 08:00\n2,2024/03/02 08:00\n3,bad\n", encoding="utf-8")
+        dt_rules = tmp / "dtfmt_rules.json"
+        dt_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "ts": {"source": "ts", "type": "datetime",
+                              "datetime_formats": ["%Y-%m-%d %H:%M", "%Y/%m/%d %H:%M"],
+                              "source_timezone": "UTC", "target_timezone": "UTC"}},
+            "duplicates": {"retention": "keep_all"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", dt_csv, "--rules", dt_rules,
+                   "--output-dir", tmp / "dt_out", "--case-id", "selftest-dtfmt")
+        dt_rows = {r["__source_row"]: r for r in read_csv(tmp / "dt_out" / "cleaned.csv")} if proc.returncode == 0 else {}
+        check("datetime_formats accepts declared alternate formats and rejects undeclared ones",
+              proc.returncode == 0 and dt_rows.get("1", {}).get("ts") == "2024-03-01T08:00:00+00:00"
+              and dt_rows.get("2", {}).get("ts") == "2024-03-02T08:00:00+00:00"
+              and dt_rows.get("3", {}).get("ts") == ""
+              and dt_rows.get("3", {}).get("ts__qc_status") == "invalid_storage")
         # P4 report reconciliation and P5 replay.
         rep = run("make_report.py", "--output-dir", ok, "--profile", tmp / "profile" / "profile.json")
         report_text = (ok / "cleaning_report.md").read_text(encoding="utf-8") if rep.returncode == 0 else ""
@@ -158,6 +251,161 @@ def main() -> int:
                                 capture_output=True, text=True, env=ENV) if gen.returncode == 0 else None
         replay_report = json.loads((tmp / "replay" / "replay_report.json").read_text(encoding="utf-8")) if replay and replay.returncode == 0 else {}
         check("replay kit verifies byte-identical core artifacts", gen.returncode == 0 and replay_report.get("verified") is True and len(replay_report.get("checks", {})) == 9)
+        # v3 companions: downstream readiness, alignment, sqlite catalog, authorized imputation, draft rules.
+        proc = run("downstream_readiness.py", "--output-dir", ok, "--profile", tmp / "profile" / "profile.json",
+                   "--rules", ROOT / "assets/synthetic_rules.json")
+        fi = read_csv(ok / "field_issue_list.csv") if proc.returncode == 0 else []
+        od = read_csv(ok / "outlier_decisions.csv") if proc.returncode == 0 else []
+        ready = json.loads((ok / "downstream_readiness.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("downstream readiness, field issue list, chart hints and outlier triage written",
+              proc.returncode == 0 and any(r["field"] == "value" and r["below_limit_n"] == "1" for r in fi)
+              and any(r["code"] == "iqr_outlier_flag" for r in od) and "value" in ready.get("fields", {})
+              and (ok / "chart_recommendations.csv").is_file() and (ok / "imputation_policy.csv").is_file())
+        al_a, al_b = tmp / "align_a.csv", tmp / "align_b.csv"
+        al_a.write_text("sample_id,val\n S01 ,1\nS-02,2\n", encoding="utf-8")
+        al_b.write_text("sample_id,val\nS01,9\nS03,4\n", encoding="utf-8")
+        proc = run("align_tables.py", "--table", f"a={al_a}", "--table", f"b={al_b}", "--key", "sample_id",
+                   "--normalize", "strip,casefold", "--out-dir", tmp / "align_out")
+        align = json.loads((tmp / "align_out" / "crosstable_alignment.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("multi-table alignment reports shared and orphan keys without merging",
+              proc.returncode == 0 and align.get("key_counts", {}).get("in_all_tables") == 1
+              and align.get("orphans", {}).get("a", {}).get("orphan_key_count") == 1
+              and align.get("orphans", {}).get("b", {}).get("orphan_key_count") == 1)
+        import sqlite3
+        db = tmp / "cat.sqlite"
+        con = sqlite3.connect(str(db))
+        con.executescript("CREATE TABLE samples(id TEXT PRIMARY KEY, site TEXT NOT NULL);CREATE TABLE reads(id INTEGER PRIMARY KEY, sample_id TEXT REFERENCES samples(id), value REAL);")
+        con.close()
+        proc = run("sqlite_catalog.py", "--db", db, "--out-dir", tmp / "dbcat")
+        cats = read_csv(tmp / "dbcat" / "db_field_catalog.csv") if proc.returncode == 0 else []
+        check("sqlite catalog is read-only and captures columns/foreign keys",
+              proc.returncode == 0 and len(cats) == 5 and any(r["foreign_key_ref"] == "samples(id)" for r in cats))
+        spec = tmp / "impute_spec.json"
+        spec.write_text(json.dumps({"authorization": "selftest synthetic workorder clause", "methods": [{"field": "value", "method": "median"}]}), encoding="utf-8")
+        before = sha256(ok / "cleaned.csv")
+        proc = run("apply_imputation.py", "--output-dir", ok, "--spec", spec)
+        imp_rows = read_csv(ok / "imputed.csv") if proc.returncode == 0 else []
+        imp_report = json.loads((ok / "imputation_report.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("authorized imputation writes only derived columns and leaves cleaned.csv untouched",
+              proc.returncode == 0 and sha256(ok / "cleaned.csv") == before
+              and any(r.get("value__imputation_method") == "median" for r in imp_rows)
+              and imp_report.get("seed") is None and imp_report.get("source_sha256") == before)
+        proc = run("draft_rules.py", "--profile", tmp / "profile" / "profile.json",
+                   "--dictionary", ROOT / "assets/data_dictionary.template.csv", "--output-dir", tmp / "draft")
+        draft_meta = json.loads((tmp / "draft" / "draft_rules.meta.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("draft_rules produces a valid starting rules file with confidence and unresolved list",
+              proc.returncode == 0 and draft_meta.get("draft_valid_for_engine") is True
+              and "value" in draft_meta.get("field_confidence", {}) and isinstance(draft_meta.get("unresolved"), list))
+        ua_csv = tmp / "unit_alias.csv"
+        ua_csv.write_text("id,val,unit\n1,2.5,\u00b5g/mL\n", encoding="utf-8")
+        ua_rules = tmp / "unit_alias_rules.json"
+        ua_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "workorder": ["decode", "parse", "normalize", "classify", "convert_units", "precision", "qc", "duplicates", "export"],
+            "input": {"encoding": "utf-8", "delimiter": ","},
+            "keys": {"primary": ["id"]},
+            "fields": {"id": {"type": "string", "required": True},
+                       "val": {"source": "val", "type": "decimal", "unit_field": "unit", "target_unit": "mg/mL",
+                               "unit_conversions": {"\u03bcg/mL": {"factor": "0.001", "offset": "0"}},
+                               "significant_figures": "preserve"}},
+            "duplicates": {"retention": "keep_all"},
+            "extra_fields": "preserve",
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", ua_csv, "--rules", ua_rules,
+                   "--output-dir", tmp / "ua_out", "--case-id", "selftest-unit-alias")
+        ua_rows = read_csv(tmp / "ua_out" / "cleaned.csv") if proc.returncode == 0 else []
+        check("unit alias folds micro sign to Greek mu and converts exactly",
+              proc.returncode == 0 and len(ua_rows) == 1 and ua_rows[0]["val"] == "0.0025"
+              and ua_rows[0]["val__qc_status"] == "valid")
+        manifest_data = json.loads((ok / "manifest.json").read_text(encoding="utf-8"))
+        result_data = json.loads((ok / "result.json").read_text(encoding="utf-8"))
+        check("manifest/result record random_seed=null and analysis_include flags invalid rows",
+              "random_seed" in manifest_data and manifest_data["random_seed"] is None
+              and result_data.get("reproducibility", {}).get("random_seed", "missing") is None
+              and any(r["__analysis_include"] == "false" and r["__analysis_reason_code"] == "invalid_storage" for r in cleaned.values()))
+        # v3 final hardening: overflow pad warning, special-path SQLite, CJK dict/columns, relative pipeline.
+        ragged = tmp / "ragged.csv"
+        ragged.write_text("id,val\n1,2,3\n2\n", encoding="utf-8")
+        ragged_rules = tmp / "ragged_rules.json"
+        ragged_rules.write_text(json.dumps({
+            "schema_version": "1.0", "input": {"malformed_rows": "pad"},
+            "fields": {"id": {"source": "id", "type": "string"}, "val": {"source": "val", "type": "string"}},
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", ragged, "--rules", ragged_rules,
+                   "--output-dir", tmp / "ragged_out", "--case-id", "selftest-ragged")
+        ragged_issues = read_csv(tmp / "ragged_out" / "issues.csv") if proc.returncode == 0 else []
+        ragged_header = next(csv.reader((tmp / "ragged_out" / "cleaned.csv").open(encoding="utf-8", newline=""))) if proc.returncode == 0 else []
+        check("pad mode logs overflow columns as dataset warning and preserves __extra_N",
+              proc.returncode == 0 and "__extra_1" in ragged_header
+              and any(r["code"] == "malformed_row_padded" and r["scope"] == "dataset" for r in ragged_issues))
+        spdir = tmp / "中文 目录 #1"
+        spdir.mkdir()
+        spdb = spdir / "my db #1.sqlite"
+        con = sqlite3.connect(str(spdb))
+        con.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)")
+        con.commit()
+        con.close()
+        proc = run("sqlite_catalog.py", "--db", spdb, "--out-dir", tmp / "sp_cat")
+        sp_cat = read_csv(tmp / "sp_cat" / "db_field_catalog.csv") if proc.returncode == 0 else []
+        notdb = tmp / "notdb.sqlite"
+        notdb.write_bytes(b"not a sqlite file " * 8)
+        proc_bad = run("sqlite_catalog.py", "--db", notdb, "--out-dir", tmp / "notdb_cat")
+        check("sqlite catalog handles spaces/#/CJK paths and rejects non-database files",
+              proc.returncode == 0 and any(r["column"] == "name" and r["table"] == "t" for r in sp_cat)
+              and proc_bad.returncode == 2 and not (tmp / "notdb_cat" / "db_schema.json").exists())
+        cn_dict = tmp / "dict_cn.csv"
+        cn_dict.write_text("字段名,输出字段,数据类型,说明,缺失令牌,精度规则,范围,是否必填,主键\n"
+                           "result,结果,decimal,汇总值,NA|缺失,保留3位有效数字|ROUND_HALF_UP,-1..5000,否,否\n"
+                           "sample_id,编号,字符串,样本编号,NA|缺失,,,是,是\n", encoding="utf-8")
+        proc = run("draft_rules.py", "--profile", tmp / "profile" / "profile.json",
+                   "--dictionary", cn_dict, "--output-dir", tmp / "draft_cn")
+        cn_draft = json.loads((tmp / "draft_cn" / "draft_rules.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        cn_meta = json.loads((tmp / "draft_cn" / "draft_rules.meta.json").read_text(encoding="utf-8")) if (tmp / "draft_cn" / "draft_rules.meta.json").is_file() else {}
+        cn_field = (cn_draft.get("fields") or {}).get("结果", {})
+        check("draft_rules accepts Chinese dictionary headers and parses 保留3位有效数字/ROUND_HALF_UP",
+              proc.returncode == 0 and cn_meta.get("draft_valid_for_engine") is True
+              and cn_field.get("significant_figures") == 3 and cn_field.get("rounding") == "ROUND_HALF_UP"
+              and cn_field.get("min") == "-1" and cn_field.get("max") == "5000"
+              and cn_draft.get("keys", {}).get("primary") == ["编号"])
+        cn_name_rules = tmp / "cn_names_rules.json"
+        cn_name_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "fields": {"编号": {"source": "sample_id", "type": "string"},
+                       "结果": {"source": "result", "type": "decimal", "unit_field": "unit", "target_unit": "g/kg",
+                               "unit_conversions": {"mg/kg": {"factor": "0.001", "offset": "0"}},
+                               "significant_figures": "preserve"}},
+        }, ensure_ascii=False), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", ROOT / "assets/synthetic_input.csv", "--rules", cn_name_rules,
+                   "--output-dir", tmp / "cn_names_out", "--case-id", "selftest-cn")
+        cn_name_rows = read_csv(tmp / "cn_names_out" / "cleaned.csv") if proc.returncode == 0 else []
+        check("Unicode output field names work end-to-end",
+              proc.returncode == 0 and len(cn_name_rows) == 9 and cn_name_rows[0].get("结果") == "0.0012345"
+              and cn_name_rows[0].get("编号") == "S01")
+        col_in = tmp / "col_in.csv"
+        col_in.write_text("id,raw,val\n1,5,9\n", encoding="utf-8")
+        col_rules = tmp / "col_rules.json"
+        col_rules.write_text(json.dumps({
+            "schema_version": "1.0",
+            "fields": {"id": {"source": "id", "type": "string"}, "val": {"source": "raw", "type": "integer"}},
+        }), encoding="utf-8")
+        proc = run("clean_csv.py", "--input", col_in, "--rules", col_rules,
+                   "--output-dir", tmp / "col_out", "--case-id", "selftest-col")
+        col_status = json.loads((tmp / "col_out" / "result.json").read_text(encoding="utf-8")).get("status") if (tmp / "col_out" / "result.json").is_file() else None
+        check("unmapped column colliding with generated output name is rejected (exit 2)",
+              proc.returncode == 2 and "collide" in proc.stderr and col_status == "failed")
+        rel_dir = tmp / "rel_run"
+        rel_dir.mkdir()
+        (rel_dir / "in.csv").write_bytes((ROOT / "assets/synthetic_input.csv").read_bytes())
+        (rel_dir / "rules.json").write_bytes((ROOT / "assets/synthetic_rules.json").read_bytes())
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts/run_pipeline.py"),
+                               "--input", "in.csv", "--rules", "rules.json",
+                               "--output-dir", "out", "--work-dir", "work", "--case-id", "selftest-rel"],
+                              capture_output=True, text=True, env=ENV, cwd=str(rel_dir))
+        rel_summary = json.loads((rel_dir / "out" / "pipeline_summary.json").read_text(encoding="utf-8")) if proc.returncode == 0 else {}
+        check("run_pipeline resolves relative input/output/work paths against invocation cwd with verified replay",
+              proc.returncode == 0 and rel_summary.get("returncode") == 0
+              and rel_summary.get("replay", {}).get("verified") is True
+              and (rel_dir / "out" / "cleaned.csv").is_file() and not (rel_dir / "work" / "out").exists())
         # Failure case 1: malformed rules must fail nonzero, never silently clean.
         bad_rules = tmp / "bad_rules.json"
         bad_rules.write_text('{"schema_version": "9.9"}', encoding="utf-8")
