@@ -21,7 +21,7 @@ S07,A,1.2349,mg/kg,B1,near,NA,2024-03-03 08:00
 S08,A,50.0,g/kg,B1,,NA,2024-03-03 09:00
 ```
 
-**规则要点**（`assets/synthetic_rules.json`）：`value` 的 `unit_field=unit`、`target_unit=g/kg`；`unit_conversions` 为 `mg/kg: factor 0.001` 与 `g/kg: factor 1`；`significant_figures="preserve"`（保留源有效数字）、`rounding=ROUND_HALF_EVEN`；`min=0, max=1000`（g/kg=100% 质量分数），`out_of_range_action=flag`；`keys.primary=[sample_id, analyte]`；`duplicates.retention=first` 且 `near` 键为 `comment`、对 `value` 容差 `0.0001`；`collected_at` 声明 `%Y-%m-%d %H:%M` + `source_timezone=Asia/Shanghai` + `target_timezone=UTC`；`diagnostics.iqr` 对 `value` 只标记；三条显式决策（缺失语义 / 单位换算 / 离群仅标记）。
+**规则要点**（`assets/synthetic_rules.json`）：`value` 的 `unit_field=unit`、`target_unit=g/kg`；`unit_conversions` 仅含 `mg/kg` 与 `g/kg`；`decimal_places=4`、`rounding=ROUND_HALF_EVEN`；`keys.primary=[sample_id, analyte]`；`duplicates.retention=first` 且 `near` 键为 `comment`、对 `value` 容差 `0.0001`；`collected_at` 声明 `%Y-%m-%d %H:%M` + `source_timezone=Asia/Shanghai` + `target_timezone=UTC`；`diagnostics.iqr` 对 `value` 只标记；三条显式决策（缺失语义 / 单位换算 / 离群仅标记）。
 
 **执行**：
 
@@ -41,18 +41,17 @@ python3 work/synthetic-output/replay_cleaning.py --input assets/synthetic_input.
 
 | __source_row | value | value__qc_status | value__qualifier | value__limit_value | collected_at |
 |---|---|---|---|---|---|
-| 1 | `0.0012345` | `valid` | | | `2024-03-01T00:00:00+00:00` |
+| 1 | `0.0012` | `valid` | | | `2024-03-01T00:00:00+00:00` |
 | 2 | `` | `not_detected` | | | `2024-03-01T01:30:00+00:00` |
 | 3 | `` | `below_limit` | `<` | `0.000010` | `2024-03-01T02:15:00+00:00` |
-| 4 | `0` | `true_zero` | | | `2024-03-02T00:00:00+00:00` |
-| 5 | `2.000` | `valid` | | | `2024-03-02T01:00:00+00:00` |
+| 4 | `0.0000` | `true_zero` | | | `2024-03-02T00:00:00+00:00` |
+| 5 | `2.0000` | `valid` | | | `2024-03-02T01:00:00+00:00` |
 | 7 | `` | `missing` | | | `` （`invalid_storage`） |
-| 8 | `0.0012349` | `valid` | | | `2024-03-03T00:00:00+00:00` |
-| 9 | `50.0` | `valid` | | | `2024-03-03T01:00:00+00:00` |
+| 8 | `0.0012` | `valid` | | | `2024-03-03T00:00:00+00:00` |
+| 9 | `50.0000` | `valid` | | | `2024-03-03T01:00:00+00:00` |
 
 - 输入 9 行 → 保留输出 8 行（仅折叠了 1 行**无冲突**的完全重复 S05；`raw_values.csv` 仍保存 9×8=72 个原值单元格，含被折叠行与未映射列）。
-- S03：`<0.010 mg/kg` 的检出限按同一换算换成 `0.000010 g/kg` 写入 `value__limit_value`，**没有按测量精度舍入成 0**；正文本格留空。
-- 精度：`1.2345 mg/kg → 0.0012345 g/kg`（`__exact` 同为 `0.0012345`），5 位有效数字全部保留（旧版 4 位小数会把 5 位有效数字压成 2 位 `0.0012`）；`__analysis_include` 对 8 行中除 1 行非法时间（row 7 为 false / invalid_storage）外均为 true。
+- S03：`<0.010 mg/kg` 的检出限按同一换算换成 `0.000010 g/kg` 写入 `value__limit_value`，**没有按 4 位小数舍入成 0**；正文本格留空。
 - S06：`2024-13-45 99:99` 不符合声明的 `datetime_format` → `cleaned.csv` 的 `collected_at` 留空、状态 `invalid_storage`、issue `invalid_datetime_storage`（error，needs_review）。
 - `issues.csv` 共 25 条（info 20 / warning 4 / error 1）；`review_queue.csv` 恰好 3 条：非法时间、`near_duplicate`（第 1/8 行）、`iqr_outlier_flag`（第 9 行 S08=50.0，保留原值不变）。
 - `result.json.status = completed_with_errors`（`error_count=1, warning_count=4, needs_review_count=3`）。
@@ -65,7 +64,7 @@ python3 work/synthetic-output/replay_cleaning.py --input assets/synthetic_input.
 | S03 检出限 | “低于检出限，按 0 计” | “`<0.010 mg/kg` 全部保留为 `below_limit`，清洗值留空，限定符 `<` 与换算后的检出限 `0.000010 g/kg` 单独保留，未计入 0” |
 | S06 非法时间 | “日期错了，已修正为 2024-03-06” | “时间 `2024-13-45 99:99` 与声明格式不符，保留原值、清洗格留空、标记 error，列入待确认” |
 | S02 ND | “ND 视为缺失” | “ND 为 `not_detected`（区别于空白/NA 的 `missing` 与数值 0 的 `true_zero`）” |
-| S08 高值 | “已按 IQR 剔除离群值” | “IQR 仅作描述性标记（`iqr_outlier_flag`），数值 50.0 原样保留；是否剔除需工单授权与来源核对” |
+| S08 高值 | “已按 IQR 剔除离群值” | “IQR 仅作描述性标记（`iqr_outlier_flag`），数值 50.0000 原样保留；是否剔除需工单授权与来源核对” |
 | 总体结论 | “清洗后平均值为 X，明显高于…” | 不报告总体均值/显著性/因果；只报告样本计数、处理动作与待确认项 |
 
 ---
@@ -80,14 +79,14 @@ id,val,unit
 2,7.0,ug/mL
 ```
 
-**规则要点**：`val` 的 `unit_conversions` 只声明 `mg/kg → g/kg`（`factor=0.001`，即 1 mg/kg = 0.001 g/kg），未声明 `ug/mL`；`decimal_places=6`。
+**规则要点**：`val` 的 `unit_conversions` 只声明 `mg/kg → g/kg`（`factor=0.000001`），未声明 `ug/mL`；`decimal_places=6`。
 
 **执行**：`python3 scripts/clean_csv.py --input edge_unit.csv --rules edge_unit_rules.json --output-dir out --case-id edge-unknown-unit`
 退出码 `0`（加 `--fail-on-error` 时为 `5`），但 `result.json.status = completed_with_errors`、`error_count=1`。
 
 **实际输出摘录**：
 
-- `cleaned.csv`：第 1 行 `val=0.005000, val__qc_status=valid`（`val__exact=0.005`）；第 2 行 `val=`（空）、`val__qc_status=invalid_unit`。
+- `cleaned.csv`：第 1 行 `val=0.000005, val__qc_status=valid`；第 2 行 `val=`（空）、`val__qc_status=invalid_unit`。
 - `issues.csv`：`severity=error, code=unknown_unit, resolution="raw retained; no imputation; cleaned value left empty", resolution_class=needs_review, decision_id=AUTO_issue_unknown_unit`。
 - `review_queue.csv`：`conservative_action="raw retained; cleaned cell left empty; no imputation"`，附候选选项与所需证据（工单条款 / 字典行 / 带日期的人工确认）。
 - `raw_values.csv` 保留 `7.0` 与 `ug/mL` 原值。
@@ -171,30 +170,3 @@ id,val
 | `cleaning_report.md` 生成失败（exit 1） | `quality_report.json` 与实际表不一致（可能被手改或不同步） | 重跑 `clean_csv.py` 生成新产物后再 `make_report.py`，不要修报告文字 |
 | `replay_cleaning.py` 返回 1 / `verified=false` | 输入、规则文本或引擎脚本字节变了；或跨平台换行差异 | 确认 `rules.json`/输入未改；重新执行 P3→P4→P5 生成新的重放包；仍不一致时如实报告 `unknown`/`failed` |
 | validator 报某契约字段缺失 | 未按 §4.4 映射 `output_contract` | 补字段（真实值或契约空值 + `uncertainty`）后重跑校验 |
-
-
----
-
-## 示例 6（v3）：疑似哨兵 `-999`、`analysis_include` 与硬边界排除
-
-**合成输入** `sentinel.csv`：`id,val\n1,-999\n2,5.25\n3,NA\n`，规则：`val decimal, decimal_places 2`，未把 `-999` 声明为缺失。
-
-**实际输出摘录**：
-
-- `cleaned.csv`：第 1 行 `val=`（空）、`val__qc_status=suspected_sentinel`、`__analysis_include=false`、`__analysis_reason_code=suspected_sentinel`；第 2 行 `val=5.25`、`__analysis_include=true`、`__analysis_reason_code=ok`；第 3 行 `val__qc_status=missing` 仍为 `analysis_include=true`（缺失属常见可报告状态，不视为阻止行；按下游策略处理）。
-- `issues.csv`：`severity=error, code=suspected_sentinel, resolution_class=needs_review`；`review_queue.csv` 收录并给出保守处置（保持为空、不插补、需字典/工单确认是缺失令牌还是真实值）。
-- 若同时有 `out_of_range_action="exclude"` 且 `max=10`：第 1 行值 12.5 会被清空为 `excluded_physical_violation`，`val__exact="12.5"` 与 `raw_value` 仍保留，`above_qc_range` 议题仍需确认；`__analysis_include=false`。
-
-**Agent 应答示范**：“第 1 行 `-999` 命中疑似缺失哨兵列表，已留空并列入待确认（不改写为 -999，也不当作真实值）；请用字典/工单确认它是缺失编码还是合法测量后，我更新 `tokens` 并重跑。”
-
----
-
-## 示例 7（v3）：授权派生插补（只写入 `__imputed`，不改 `cleaned.csv`）
-
-spec：
-
-```json
-{"authorization": "工单 §7.2；PI 2026-12-19 批准", "methods": [{"field": "value", "method": "median"}]}
-```
-
-执行：`python3 scripts/apply_imputation.py --output-dir OUT --spec spec.json` → 写出 `imputed.csv`（新增 `value__imputed`、`value__imputation_method`）与 `imputation_report.json`（authorization、方法参数 value=中位数、n_imputed=2、seed=null、风险），`cleaned.csv` 的哈希不变。缺 `authorization` 时 exit 2 拒绝。默认 `cleaned.csv` 与 `downstream_readiness.md` 仍保持零插补口径；`imputation_policy.csv` 把“LOD/2、LOD/√2、ROS、Kaplan-Meier”等列为仅在下游另行分析的建议，并提示其假设与风险。

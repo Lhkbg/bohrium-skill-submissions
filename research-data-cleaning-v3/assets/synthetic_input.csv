@@ -1,0 +1,10 @@
+sample_id,analyte,result,unit,batch,comment,optional,collected_at
+S01,A,1.2345,mg/kg,B1,near,NA,2024-03-01 08:00
+S02,A,ND,mg/kg,B1,,NA,2024-03-01 09:30
+S03,A,<0.010,mg/kg,B1,,NA,2024-03-01 10:15
+S04,A,0,mg/kg,B1,,NA,2024-03-02 08:00
+S05,A,2.000,g/kg,B1,,NA,2024-03-02 09:00
+S05,A,2.000,g/kg,B1,,NA,2024-03-02 09:00
+S06,A,NA,mg/kg,B1,,NA,2024-13-45 99:99
+S07,A,1.2349,mg/kg,B1,near,NA,2024-03-03 08:00
+S08,A,50.0,g/kg,B1,,NA,2024-03-03 09:00

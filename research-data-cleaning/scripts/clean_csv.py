@@ -29,12 +29,11 @@ SCHEMA_VERSION = "1.0"
 STATUSES = (
     "valid", "valid_text", "true_zero", "missing", "not_detected",
     "below_limit", "above_limit", "invalid_storage", "invalid_unit",
-    "not_applicable", "suspected_sentinel", "excluded_physical_violation",
+    "not_applicable",
 )
 NONVALUE = {
     "missing", "not_detected", "below_limit", "above_limit",
-    "invalid_storage", "invalid_unit", "not_applicable", "suspected_sentinel",
-    "excluded_physical_violation",
+    "invalid_storage", "invalid_unit", "not_applicable",
 }
 DEFAULT_TOKENS = {
     "missing_tokens": ["", "NA", "N/A", "null"],
@@ -43,7 +42,6 @@ DEFAULT_TOKENS = {
     "above_limit_tokens": [">ULOQ", "above limit"],
     "invalid_tokens": ["#VALUE!", "#REF!", "#DIV/0!", "#NUM!", "#NAME?"],
     "not_applicable_tokens": ["not applicable"],
-    "suspected_sentinel_tokens": ["-999", "-9999", "9999", "-99999", "99999"],
 }
 TOKEN_STATUS = {
     "missing_tokens": "missing",
@@ -52,7 +50,6 @@ TOKEN_STATUS = {
     "above_limit_tokens": "above_limit",
     "invalid_tokens": "invalid_storage",
     "not_applicable_tokens": "not_applicable",
-    "suspected_sentinel_tokens": "suspected_sentinel",
 }
 NUMBER_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 QUALIFIER_PREFIX_RE = re.compile(r"^\s*(<=|>=|<|>|≤|≥)\s*(.+?)\s*$")
@@ -84,17 +81,8 @@ DEFAULT_RESOLUTION = {
     "all_missing_column": "auto_applied",
     "all_nonvalue_column": "auto_applied",
     "empty_cleaned_table": "auto_applied",
-    "trim": "auto_applied",
-    "unicode_normalize": "auto_applied",
-    "qualifier_extract": "auto_applied",
-    "numeric_format": "auto_applied",
-    "unit_conversion": "auto_applied",
-    "datetime_normalize": "auto_applied",
-    "timezone_convert": "auto_applied",
-    "suspected_sentinel": "needs_review",
 }
 REVIEW_OPTIONS = {
-    "suspected_sentinel": ["confirm with dictionary/workorder whether this literal is a missing-value sentinel; if so declare it in missing_tokens (or keep suspected_sentinel_tokens) and rerun", "if it is a real measurement, declare the valid numeric range and rerun"],
     "unknown_unit": ["declare the source->target conversion in rules with workorder/dictionary authority", "leave the cell empty and document the downstream exclusion"],
     "primary_key_conflict": ["verify both transcriptions against the published source table", "declare an authorized retention/merge rule and rerun"],
     "missing_primary_key": ["recover the key from the source with evidence", "document the row as unkeyed and exclude from key-based grouping"],
@@ -111,17 +99,8 @@ REVIEW_OPTIONS = {
     "precision_failure": ["check declared precision against the source magnitude", "leave empty and document the loss"],
     "required_missing": ["recover the required value from the source", "document the row as incomplete for downstream use"],
 }
-DECISION_AUTHORITY_TYPES = {"workorder", "dictionary", "default_policy", "human_confirmation", "standard"}
+DECISION_AUTHORITY_TYPES = {"workorder", "dictionary", "default_policy", "human_confirmation"}
 RESOLUTION_CLASSES = {"auto_applied", "needs_review", "blocked"}
-KEY_NORMALIZE_OPS = {"strip", "nfkc", "casefold", "collapse_ws", "strip_zero_width"}
-# Output column names: Unicode letters/digits/underscore/dot/hyphen, starting with a letter
-# (so generated __source_row/__analysis_* reserved columns cannot be shadowed). Keeps
-# Chinese/other-language field names usable while rejecting spaces or delimiters.
-OUTPUT_NAME_RE = re.compile(r"^[^\W\d_][\w.-]*$", re.UNICODE)
-
-
-def valid_output_name(name: object) -> bool:
-    return isinstance(name, str) and 0 < len(name) <= 64 and bool(OUTPUT_NAME_RE.match(name))
 
 
 class CleanError(Exception):
@@ -243,10 +222,9 @@ def validate_rules(original: dict) -> dict:
     sources = set()
     generated = {"__source_row"}
     for output_name, field in fields.items():
-        require(valid_output_name(output_name),
-                f"invalid output field name: {output_name!r} (must start with a letter; letters/digits/._- only; max 64 chars; no leading underscore)")
+        require(bool(re.match(r"^[A-Za-z][A-Za-z0-9_.-]*$", output_name)), f"invalid output field name: {output_name!r}")
         require(isinstance(field, dict), f"field {output_name} must be an object")
-        allowed = {"source", "type", "description", "semantic_role", "required", "trim", "unicode_normalize", "tokens", "unit", "unit_field", "target_unit", "unit_conversions", "decimal_places", "significant_figures", "rounding", "min", "max", "out_of_range_severity", "out_of_range_action", "allowed_values", "casefold", "decimal_separator", "thousands_separator", "datetime_format", "datetime_formats", "source_timezone", "target_timezone"}
+        allowed = {"source", "type", "description", "semantic_role", "required", "trim", "unicode_normalize", "tokens", "unit", "unit_field", "target_unit", "unit_conversions", "decimal_places", "significant_figures", "rounding", "min", "max", "out_of_range_severity", "allowed_values", "casefold", "decimal_separator", "thousands_separator", "datetime_format", "source_timezone", "target_timezone"}
         unknown = set(field) - allowed
         require(not unknown, f"field {output_name}: unknown keys {sorted(unknown)}")
         field.setdefault("source", output_name)
@@ -287,9 +265,7 @@ def validate_rules(original: dict) -> dict:
         if "decimal_places" in field:
             require(isinstance(field["decimal_places"], int) and not isinstance(field["decimal_places"], bool) and 0 <= field["decimal_places"] <= 30, f"field {output_name}: decimal_places must be 0..30")
         if "significant_figures" in field:
-            sf = field["significant_figures"]
-            require(sf == "preserve" or (isinstance(sf, int) and not isinstance(sf, bool) and 1 <= sf <= 30),
-                    f"field {output_name}: significant_figures must be 1..30 or 'preserve'")
+            require(isinstance(field["significant_figures"], int) and not isinstance(field["significant_figures"], bool) and 1 <= field["significant_figures"] <= 30, f"field {output_name}: significant_figures must be 1..30")
         if field["type"] in {"decimal", "integer"}:
             require(not ("unit" in field and "unit_field" in field), f"field {output_name}: unit and unit_field are mutually exclusive")
             field.setdefault("unit_conversions", {})
@@ -310,17 +286,11 @@ def validate_rules(original: dict) -> dict:
                 require(Decimal(field["min"]) <= Decimal(field["max"]), f"field {output_name}: min exceeds max")
             field.setdefault("out_of_range_severity", "warning")
             require(field["out_of_range_severity"] in {"warning", "error"}, f"field {output_name}: invalid range severity")
-            field.setdefault("out_of_range_action", "flag")
-            require(field["out_of_range_action"] in {"flag", "exclude"}, f"field {output_name}: out_of_range_action must be flag or exclude")
         else:
-            for key in ("unit", "unit_field", "target_unit", "unit_conversions", "decimal_places", "significant_figures", "min", "max", "out_of_range_severity", "out_of_range_action"):
+            for key in ("unit", "unit_field", "target_unit", "unit_conversions", "decimal_places", "significant_figures", "min", "max"):
                 require(key not in field, f"field {output_name}: {key} only applies to numeric fields")
         if field["type"] == "datetime":
-            has_one = isinstance(field.get("datetime_format"), str) and field["datetime_format"]
-            has_many = isinstance(field.get("datetime_formats"), list) and field["datetime_formats"] and all(isinstance(x, str) and x for x in field["datetime_formats"])
-            require(has_one or has_many, f"field {output_name}: datetime requires datetime_format or nonempty datetime_formats")
-            require(not (has_one and has_many), f"field {output_name}: declare datetime_format or datetime_formats, not both")
-            field["_datetime_formats"] = [field["datetime_format"]] if has_one else list(field["datetime_formats"])
+            require(isinstance(field.get("datetime_format"), str) and field["datetime_format"], f"field {output_name}: datetime requires a nonempty datetime_format (strptime pattern)")
             for key in ("source_timezone", "target_timezone"):
                 if key in field:
                     require(isinstance(field[key], str) and field[key], f"field {output_name}: {key} must be a nonempty IANA zone name")
@@ -329,29 +299,22 @@ def validate_rules(original: dict) -> dict:
                     except Exception as exc:
                         raise CleanError(f"field {output_name}: unknown timezone {field[key]!r} for {key}: {exc}") from exc
         else:
-            for key in ("datetime_format", "datetime_formats", "source_timezone", "target_timezone"):
+            for key in ("datetime_format", "source_timezone", "target_timezone"):
                 require(key not in field, f"field {output_name}: {key} only applies to datetime fields")
         if field["type"] == "categorical":
             require(isinstance(field.get("allowed_values"), list) and all(isinstance(x, str) for x in field["allowed_values"]), f"field {output_name}: categorical allowed_values required")
             field.setdefault("casefold", True)
             require(isinstance(field["casefold"], bool), f"field {output_name}: casefold must be Boolean")
-        generated_names = [output_name, output_name + "__qc_status", output_name + "__qualifier", output_name + "__limit_value"]
-        if field["type"] in {"decimal", "integer"}:
-            generated_names.append(output_name + "__exact")
-        for generated_name in generated_names:
-            require(generated_name not in generated, f"field {output_name}: generated column name collision {generated_name!r}")
-            generated.add(generated_name)
+        generated.update({output_name, output_name + "__qc_status", output_name + "__qualifier", output_name + "__limit_value"})
+    require(len(generated) == 1 + 4 * len(fields), "output or generated QC field name collision")
     keys = rules.setdefault("keys", {})
-    require(isinstance(keys, dict) and set(keys) <= {"primary", "normalize"}, "keys only supports primary and normalize")
+    require(isinstance(keys, dict) and set(keys) <= {"primary"}, "keys only supports primary")
     keys.setdefault("primary", [])
-    keys.setdefault("normalize", [])
     require(isinstance(keys["primary"], list) and all(x in fields for x in keys["primary"]), "primary keys must name mapped fields")
-    require(isinstance(keys["normalize"], list) and all(x in KEY_NORMALIZE_OPS for x in keys["normalize"]),
-            f"keys.normalize entries must be among {sorted(KEY_NORMALIZE_OPS)}")
     duplicates = rules.setdefault("duplicates", {})
     require(isinstance(duplicates, dict) and set(duplicates) <= {"retention", "near"}, "invalid duplicates rules")
     duplicates.setdefault("retention", "keep_all")
-    require(duplicates["retention"] in {"keep_all", "first", "last", "most_complete"}, "duplicates.retention must be keep_all, first, last, or most_complete")
+    require(duplicates["retention"] in {"keep_all", "first", "last"}, "duplicates.retention must be keep_all, first, or last")
     near = duplicates.setdefault("near", {})
     require(isinstance(near, dict) and set(near) <= {"keys", "compare_fields", "numeric_tolerances", "text_casefold", "match_missing"}, "invalid near duplicate rules")
     near.setdefault("keys", [])
@@ -445,9 +408,7 @@ def parse_csv(text: str, inp: dict, dataset_issues: list[dict]) -> tuple[list[st
         if inp["malformed_rows"] == "error":
             bad = next(record for record in records if len(record["values"]) > len(header))
             raise CleanError(f"row {bad['source_row']} has more fields than header; use malformed_rows=pad only with explicit review")
-        original_width = len(header)
         header = header + [f"__extra_{i}" for i in range(1, max_columns - len(header) + 1)]
-        dataset_issues.append({"severity": "warning", "scope": "dataset", "source_row": "", "field": "", "code": "malformed_row_padded", "message": f"row(s) wider than header ({max_columns} > {original_width}); overflow fields stored in generated __extra_N columns", "raw_value": "", "evidence": {"original_columns": original_width, "max_columns": max_columns}, "resolution": "overflow columns preserved as __extra_N; verify layout against source export"})
     normalized = []
     for record in records:
         values = record["values"]
@@ -462,9 +423,6 @@ def parse_csv(text: str, inp: dict, dataset_issues: list[dict]) -> tuple[list[st
 
 
 def normalize_number_text(text: str, field: dict) -> str:
-    # Accept full-width digits/separators and the Unicode minus sign by normalizing the
-    # numeric literal only (raw text stays untouched in raw_values.csv/observations.csv).
-    text = unicodedata.normalize("NFKC", text).replace("\u2212", "-").strip()
     thousands = field["thousands_separator"]
     decimal = field["decimal_separator"]
     if thousands:
@@ -474,53 +432,13 @@ def normalize_number_text(text: str, field: dict) -> str:
     return text
 
 
-def source_significant_figures(text: str) -> int:
-    """Count significant figures of a raw numeric literal (after separator normalization).
-
-    ``1.2345`` -> 5, ``0.00120`` -> 3, ``12300`` -> 3 (integer trailing zeros are
-    treated as placeholders unless a decimal point is present), ``0`` -> 1.
-    """
-    mantissa = re.split(r"[eE]", str(text).strip())[1:] if re.search(r"[eE]", str(text)) else []
-    base = re.split(r"[eE]", str(text).strip())[0].lstrip("+-")
-    has_dot = "." in base
-    digits = base.replace(".", "")
-    stripped = digits.lstrip("0")
-    if not stripped:
-        return 1
-    if not has_dot:
-        stripped = stripped.rstrip("0") or "1"
-    return len(stripped)
-
-
-def normalize_key_value(value: str, ops: list) -> str:
-    """Normalize a duplicate-key component using declared, reversible-by-record operations."""
-    text = str(value if value is not None else "")
-    for op in ops:
-        if op == "strip":
-            text = text.strip()
-        elif op == "nfkc":
-            text = unicodedata.normalize("NFKC", text)
-        elif op == "casefold":
-            text = text.casefold()
-        elif op == "collapse_ws":
-            text = re.sub(r"\s+", " ", text)
-        elif op == "strip_zero_width":
-            text = re.sub("[\u200b\u200c\u200d\ufeff]", "", text)
-    return text
-
-
-def round_decimal(value: Decimal, field: dict, source_text: str | None = None) -> Decimal:
+def round_decimal(value: Decimal, field: dict) -> Decimal:
     with localcontext() as context:
         context.prec = 100
-        if field.get("type") == "integer":
-            # An integer field always renders as an integer, regardless of a stray
-            # decimal_places/significant_figures declaration.
-            return value.quantize(Decimal(1), rounding=field["rounding"])
         if "decimal_places" in field:
             quantum = Decimal(1).scaleb(-field["decimal_places"])
         elif "significant_figures" in field:
-            sf_spec = field["significant_figures"]
-            digits = source_significant_figures(source_text) if sf_spec == "preserve" and source_text else (sf_spec if sf_spec != "preserve" else 1)
+            digits = field["significant_figures"]
             exponent = value.adjusted() - digits + 1 if value != 0 else -digits + 1
             quantum = Decimal(1).scaleb(exponent)
         else:
@@ -553,15 +471,6 @@ class Run:
         self.observations = []
         self.mapped_sources = {field["source"] for field in self.fields.values()}
         self.extras = [name for name in header if name not in self.mapped_sources] if rules["extra_fields"] == "preserve" else []
-        if rules["extra_fields"] == "preserve":
-            reserved = {"__source_row", "__analysis_include", "__analysis_reason_code"}
-            for name, field in self.fields.items():
-                reserved.update((name, name + "__qc_status", name + "__qualifier", name + "__limit_value"))
-                if field["type"] in {"decimal", "integer"}:
-                    reserved.add(name + "__exact")
-            collisions = [name for name in self.extras if name in reserved]
-            require(not collisions,
-                    f"unmapped input columns collide with generated output columns: {collisions}; map them as fields or set extra_fields='drop'")
         for record in records:
             for name in header:
                 self.raw_rows.append({"source_row": record["source_row"], "source_line": record["source_line"], "field": name, "raw_value": record["raw"].get(name, "")})
@@ -627,28 +536,20 @@ class Run:
     def change(self, record: dict, field: str, kind: str, raw: str, new: str, rule: str, detail: str, unit_from="", unit_to=""):
         self.changes.append({"source_row": record["source_row"], "source_line": record["source_line"], "field": field, "change_type": kind, "raw_value": raw, "cleaned_value": new, "unit_from": unit_from, "unit_to": unit_to, "rule": rule, "detail": detail})
 
-    @staticmethod
-    def normalize_unit(unit) -> str:
-        """Physical-identity folding for declared unit strings: NFKC + micro sign U+00B5 -> Greek mu U+03BC."""
-        return unicodedata.normalize("NFKC", str(unit or "")).replace("\u00b5", "\u03bc").strip()
-
     def convert(self, value: Decimal, field_name: str, source_unit: str) -> tuple[Decimal, str, str, str]:
         field = self.fields[field_name]
         target = field.get("target_unit", "")
         if not target:
             return value, source_unit, "", ""
-        src = self.normalize_unit(source_unit)
-        tgt = self.normalize_unit(target)
-        conv_map = {self.normalize_unit(k): v for k, v in field["unit_conversions"].items()}
-        if src == tgt and src not in conv_map:
-            return value, target, "1", "0"
-        if not src or src not in conv_map:
+        if source_unit == target and source_unit not in field["unit_conversions"]:
+            return value, source_unit, "1", "0"
+        if not source_unit or source_unit not in field["unit_conversions"]:
             raise CleanError(f"unknown unit {source_unit!r}")
-        conversion = conv_map[src]
+        conversion = field["unit_conversions"][source_unit]
         factor = Decimal(conversion["factor"])
         offset = Decimal(conversion["offset"])
         with localcontext() as context:
-            context.prec = 100
+            context.prec = 80
             return value * factor + offset, target, str(factor), str(offset)
 
     def process_field(self, record: dict, output_name: str) -> None:
@@ -668,7 +569,6 @@ class Run:
         cleaned = ""
         qualifier = ""
         limit_value = ""
-        exact_value = ""
         source_unit = ""
         target_unit = field.get("target_unit", "")
         if field["type"] in {"decimal", "integer"}:
@@ -714,13 +614,12 @@ class Run:
                             status = "invalid_storage"
                             error_code = "non_integer_result"
                         else:
-                            exact_value = format_decimal(converted)
-                            rounded = round_decimal(converted, field, source_text=number_text)
+                            rounded = round_decimal(converted, field)
                             formatted = format_decimal(rounded)
                             if qualifier:
                                 # A reporting precision suitable for measurements can
                                 # erase a small LOD. Keep the converted limit unrounded.
-                                limit_value = exact_value
+                                limit_value = format_decimal(converted)
                                 formatted = limit_value
                                 cleaned = ""
                             else:
@@ -741,16 +640,9 @@ class Run:
                 cleaned = ""
                 limit_value = ""
         elif status is None and field["type"] == "datetime":
-            parsed = None
-            last_error = None
-            for datetime_format in field.get("_datetime_formats") or [field.get("datetime_format", "")]:
-                try:
-                    parsed = datetime.strptime(working, datetime_format)
-                    field_used_format = datetime_format
-                    break
-                except ValueError as exc:
-                    last_error = exc
-            if parsed is None:
+            try:
+                parsed = datetime.strptime(working, field["datetime_format"])
+            except ValueError:
                 status = "invalid_storage"
                 error_code = "invalid_datetime_storage"
             else:
@@ -771,10 +663,10 @@ class Run:
                         change_types.append("timezone_convert")
                     cleaned = parsed.isoformat()
                     status = "valid_text"
-                    datetime_format_used = field_used_format
+                    datetime_format_used = field["datetime_format"]
                     timezone_from = tz_from
                     timezone_to = tz_to
-                    datetime_detail = f"; datetime_format={field_used_format!r}; timezone {tz_from or 'naive'} -> {tz_to or 'unchanged'}; output ISO 8601"
+                    datetime_detail = f"; datetime_format={field['datetime_format']!r}; timezone {tz_from or 'naive'} -> {tz_to or 'unchanged'}; output ISO 8601"
                     if cleaned != working:
                         change_types.append("datetime_normalize")
         elif status is None:
@@ -809,33 +701,21 @@ class Run:
             self.issue("info", "field", record["source_row"], output_name, "missing_value", "declared missing token", raw, resolution="left missing; not imputed")
         elif status in {"not_detected", "below_limit", "above_limit", "not_applicable"}:
             self.issue("info", "field", record["source_row"], output_name, "classified_" + status, f"stored as {status}; qualifier/limit preserved separately", raw, resolution="no numeric substitution")
-        elif status == "suspected_sentinel":
-            self.issue("error", "field", record["source_row"], output_name, "suspected_sentinel", "value matches a candidate sentinel token; cleaned cell left empty for confirmation", raw, {"token": working.strip()}, "left empty; not imputed; confirm with dictionary/workorder")
         if numeric is not None and status in {"valid", "true_zero"}:
             check_value = Decimal(cleaned)
-            out_of_range = False
-            exclude_action = field.get("out_of_range_action", "flag") == "exclude"
             if "min" in field and check_value < Decimal(field["min"]):
-                out_of_range = True
-                self.issue(field["out_of_range_severity"], "field", record["source_row"], output_name, "below_qc_range", f"cleaned value below declared minimum {field['min']}" + (" (out_of_range_action=exclude)" if exclude_action else ""), raw, {"cleaned_value": cleaned, "exact_value": exact_value}, "value retained and flagged" if not exclude_action else "cleaned cell excluded from analysis-ready output; raw and exact values retained in logs")
+                self.issue(field["out_of_range_severity"], "field", record["source_row"], output_name, "below_qc_range", f"cleaned value below declared minimum {field['min']}", raw, {"cleaned_value": cleaned}, "value retained and flagged")
             if "max" in field and check_value > Decimal(field["max"]):
-                out_of_range = True
-                self.issue(field["out_of_range_severity"], "field", record["source_row"], output_name, "above_qc_range", f"cleaned value above declared maximum {field['max']}" + (" (out_of_range_action=exclude)" if exclude_action else ""), raw, {"cleaned_value": cleaned, "exact_value": exact_value}, "value retained and flagged" if not exclude_action else "cleaned cell excluded from analysis-ready output; raw and exact values retained in logs")
-            if out_of_range and exclude_action:
-                status = "excluded_physical_violation"
-                cleaned = ""
-                change_types.append("exclude_out_of_range")
+                self.issue(field["out_of_range_severity"], "field", record["source_row"], output_name, "above_qc_range", f"cleaned value above declared maximum {field['max']}", raw, {"cleaned_value": cleaned}, "value retained and flagged")
         if status not in {"valid", "valid_text"}:
             change_types.append("classify_" + status)
         if change_types or cleaned != raw:
             self.change(record, output_name, ";".join(dict.fromkeys(change_types + (["value_change"] if cleaned != raw and not change_types else []))), raw, cleaned, f"fields.{output_name}", "raw preserved in raw_values.csv; no imputation" + datetime_detail, source_unit, target_unit)
-        observation = {"source_row": record["source_row"], "source_line": record["source_line"], "field": output_name, "source_field": field["source"], "raw_value": raw, "raw_status": raw_status, "cleaned_value": cleaned, "cleaned_status": status, "qualifier": qualifier, "limit_value": limit_value, "exact_value": exact_value, "source_unit": source_unit, "target_unit": target_unit, "conversion_factor": factor, "conversion_offset": offset, "datetime_format": datetime_format_used, "timezone_from": timezone_from, "timezone_to": timezone_to, "retained": "true", "duplicate_group_id": ""}
+        observation = {"source_row": record["source_row"], "source_line": record["source_line"], "field": output_name, "source_field": field["source"], "raw_value": raw, "raw_status": raw_status, "cleaned_value": cleaned, "cleaned_status": status, "qualifier": qualifier, "limit_value": limit_value, "source_unit": source_unit, "target_unit": target_unit, "conversion_factor": factor, "conversion_offset": offset, "datetime_format": datetime_format_used, "timezone_from": timezone_from, "timezone_to": timezone_to, "retained": "true", "duplicate_group_id": ""}
         record["clean"][output_name] = cleaned
         record["clean"][output_name + "__qc_status"] = status
         record["clean"][output_name + "__qualifier"] = qualifier
         record["clean"][output_name + "__limit_value"] = limit_value
-        if field["type"] in {"decimal", "integer"}:
-            record["clean"][output_name + "__exact"] = exact_value
         record["obs"][output_name] = observation
         self.observations.append(observation)
 
@@ -898,16 +778,15 @@ class Run:
                     self.issue("warning", "field", source_row, name, "iqr_outlier_flag", "retained cleaned value lies outside descriptive Tukey fences", raw_value, {**fences, "cleaned_value": str(value)}, "value retained unchanged; any keep/drop/cap decision needs workorder authority plus physical-bound and source justification")
             self.issue("info", "dataset", "", name, "iqr_fence_summary", f"{len(flagged)} of {len(ordered)} retained valid values outside fences", evidence={**fences, "flagged_source_rows": flagged}, resolution="flags only; no value edited, removed, or capped")
 
-    def evidence(self, group: list[dict], ignore_for_conflict=()) -> tuple[list[str], dict]:
-        generated_suffix = ("__qc_status", "__qualifier", "__limit_value", "__exact")
-        names = [name for name in group[0]["clean"] if name != "__source_row" and not name.endswith(generated_suffix)]
+    def evidence(self, group: list[dict]) -> tuple[list[str], dict]:
+        names = [name for name in group[0]["clean"] if name != "__source_row"]
         conflicts = []
         evidence = {}
         for name in names:
             cleaned_values = [record["clean"].get(name, "") for record in group]
             source = self.fields[name]["source"] if name in self.fields else name
             raw_values = [record["raw"].get(source, "") for record in group]
-            if len(set(cleaned_values)) > 1 and name not in ignore_for_conflict:
+            if len(set(cleaned_values)) > 1:
                 conflicts.append(name)
             if len(set(cleaned_values)) > 1 or len(set(raw_values)) > 1:
                 evidence[name] = [{"source_row": record["source_row"], "raw_value": raw, "cleaned_value": clean} for record, raw, clean in zip(group, raw_values, cleaned_values)]
@@ -940,70 +819,39 @@ class Run:
     def find_duplicates(self) -> None:
         key_fields = self.rules["keys"]["primary"]
         if key_fields:
-            key_ops = self.rules["keys"].get("normalize", [])
             groups = OrderedDict()
             for record in self.records:
-                raw_keys = [record["clean"].get(name, "") for name in key_fields]
-                if any(value == "" for value in raw_keys):
-                    self.issue("error", "row", record["source_row"], ";".join(key_fields), "missing_primary_key", "blank primary key component; row excluded from exact-key grouping", evidence={"values": raw_keys}, resolution="row retained")
-                    continue
-                values = [normalize_key_value(value, key_ops) for value in raw_keys]
+                values = [record["clean"].get(name, "") for name in key_fields]
                 if any(value == "" for value in values):
-                    self.issue("error", "row", record["source_row"], ";".join(key_fields), "missing_primary_key", "primary key component is blank after declared normalization; row excluded from exact-key grouping", evidence={"values": raw_keys, "normalized": values}, resolution="row retained")
+                    self.issue("error", "row", record["source_row"], ";".join(key_fields), "missing_primary_key", "blank primary key component; row excluded from exact-key grouping", evidence={"values": values}, resolution="row retained")
                     continue
                 groups.setdefault(tuple(values), []).append(record)
             for key, group in groups.items():
                 if len(group) < 2:
                     continue
                 group_id = f"D{len(self.duplicate_rows) + 1:05d}"
-                retention = self.rules["duplicates"]["retention"]
-                conflicts, evidence = self.evidence(group, ignore_for_conflict=key_fields)
-                soft_conflicts = []
-                if conflicts and retention == "most_complete":
-                    # most_complete resolves only empty-vs-populated differences; two different
-                    # non-empty values for the same field remain a hard conflict.
-                    hard = []
-                    for name in conflicts:
-                        nonempty = {record["clean"].get(name, "") for record in group if record["clean"].get(name, "") != ""}
-                        (hard if len(nonempty) > 1 else soft_conflicts).append(name)
-                    conflicts = hard
+                conflicts, evidence = self.evidence(group)
                 members = [record["source_row"] for record in group]
                 dropped = []
                 retained = list(members)
-                retention_reason = f"retention={retention}"
-                if soft_conflicts:
-                    retention_reason += f"; most_complete resolves empty-vs-populated fields {soft_conflicts}"
+                retention = self.rules["duplicates"]["retention"]
                 if conflicts:
-                    retention_reason = f"retention={retention} not applied: conflicting cleaned fields {conflicts}; all rows retained"
                     self.issue("error", "row", ";".join(map(str, members)), ";".join(key_fields), "primary_key_conflict", "same declared primary key has conflicting cleaned fields", evidence={"conflict_fields": conflicts, "values": evidence}, resolution="all conflicting rows retained; inspect duplicates.csv")
-                elif retention in {"first", "last", "most_complete"}:
-                    if retention == "first":
-                        keeper = group[0]
-                        retention_reason = "retention=first; conflict-free exact-key and normalized-key group"
-                    elif retention == "last":
-                        keeper = group[-1]
-                        retention_reason = "retention=last; conflict-free exact-key and normalized-key group"
-                    else:
-                        def completeness(record):
-                            return sum(1 for name in self.fields if record["clean"].get(name, "") != "")
-                        keeper = max(group, key=lambda rec: (completeness(rec), -group.index(rec)))
-                        scores = {str(rec["source_row"]): completeness(rec) for rec in group}
-                        retention_reason = (f"retention=most_complete; nonempty mapped fields {completeness(keeper)} of {len(self.fields)} "
-                                            f"(scores {json.dumps(scores, sort_keys=True)})"
-                                            + (f"; resolved empty-vs-populated fields {soft_conflicts}" if soft_conflicts else ""))
+                elif retention in {"first", "last"}:
+                    keeper = group[0] if retention == "first" else group[-1]
                     dropped = [record["source_row"] for record in group if record is not keeper]
                     retained = [keeper["source_row"]]
                     for record in group:
                         if record is not keeper:
                             record["retained"] = False
-                            self.change(record, "*", "duplicate_remove", json.dumps(record["raw"], ensure_ascii=False, sort_keys=True), "", f"duplicates.retention={retention}", f"removed conflict-free duplicate; retained source_row {keeper['source_row']}; evidence {group_id}; keys normalized={key_ops}", )
-                    self.issue("warning", "row", ";".join(map(str, members)), ";".join(key_fields), "exact_duplicate_collapsed", f"conflict-free duplicate group collapsed by retention={retention}", evidence={"dropped": dropped, "retained": retained, "retention_reason": retention_reason}, resolution="raw rows and observations retained with retained=false")
+                            self.change(record, "*", "duplicate_remove", json.dumps(record["raw"], ensure_ascii=False, sort_keys=True), "", f"duplicates.retention={retention}", f"removed conflict-free exact-key duplicate; retained source_row {keeper['source_row']}; evidence {group_id}")
+                    self.issue("warning", "row", ";".join(map(str, members)), ";".join(key_fields), "exact_duplicate_collapsed", f"conflict-free duplicate group collapsed by retention={retention}", evidence={"dropped": dropped, "retained": retained}, resolution="raw rows and observations retained with retained=false")
                 else:
                     self.issue("warning", "row", ";".join(map(str, members)), ";".join(key_fields), "exact_duplicate_retained", "duplicate key found; retention=keep_all", evidence={"conflict_fields": conflicts}, resolution="all rows retained")
                 for record in group:
                     for observation in record["obs"].values():
                         observation["duplicate_group_id"] = group_id
-                self.duplicate_rows.append({"duplicate_group_id": group_id, "kind": "primary_exact", "key_json": json.dumps(dict(zip(key_fields, key)), ensure_ascii=False, sort_keys=True), "member_source_rows": json.dumps(members), "retained_source_rows": json.dumps(retained), "dropped_source_rows": json.dumps(dropped), "conflict_fields": json.dumps(conflicts), "evidence_json": json.dumps(evidence, ensure_ascii=False, sort_keys=True), "retention_reason": retention_reason})
+                self.duplicate_rows.append({"duplicate_group_id": group_id, "kind": "primary_exact", "key_json": json.dumps(dict(zip(key_fields, key)), ensure_ascii=False, sort_keys=True), "member_source_rows": json.dumps(members), "retained_source_rows": json.dumps(retained), "dropped_source_rows": json.dumps(dropped), "conflict_fields": json.dumps(conflicts), "evidence_json": json.dumps(evidence, ensure_ascii=False, sort_keys=True)})
         near = self.rules["duplicates"]["near"]
         if near["keys"]:
             groups = OrderedDict()
@@ -1025,36 +873,14 @@ class Run:
                             for observation in record["obs"].values():
                                 observation["duplicate_group_id"] = ";".join(filter(None, [observation["duplicate_group_id"], group_id]))
                         self.issue("warning", "row", ";".join(map(str, members)), ";".join(near["keys"]), "near_duplicate", "declared near-key and comparison tolerances matched", evidence={"conflict_fields": conflicts, "values": evidence}, resolution="both rows retained; near duplicates are never auto-collapsed")
-                        self.duplicate_rows.append({"duplicate_group_id": group_id, "kind": "near", "key_json": json.dumps(dict(zip(near["keys"], key)), ensure_ascii=False, sort_keys=True), "member_source_rows": json.dumps(members), "retained_source_rows": json.dumps(members), "dropped_source_rows": "[]", "conflict_fields": json.dumps(conflicts), "evidence_json": json.dumps(evidence, ensure_ascii=False, sort_keys=True), "retention_reason": "near duplicate: retained both rows; never auto-collapsed"})
+                        self.duplicate_rows.append({"duplicate_group_id": group_id, "kind": "near", "key_json": json.dumps(dict(zip(near["keys"], key)), ensure_ascii=False, sort_keys=True), "member_source_rows": json.dumps(members), "retained_source_rows": json.dumps(members), "dropped_source_rows": "[]", "conflict_fields": json.dumps(conflicts), "evidence_json": json.dumps(evidence, ensure_ascii=False, sort_keys=True)})
 
     def export(self, output_dir: Path) -> None:
-        cleaned_fields = ["__source_row", "__analysis_include", "__analysis_reason_code"]
-        for name, field in self.fields.items():
-            cleaned_fields += [name, name + "__qc_status", name + "__qualifier", name + "__limit_value"]
-            if field["type"] in {"decimal", "integer"}:
-                cleaned_fields.append(name + "__exact")
-        cleaned_fields += self.extras
+        cleaned_fields = ["__source_row"] + [item for name in self.fields for item in (name, name + "__qc_status", name + "__qualifier", name + "__limit_value")] + self.extras
         retained_records = [record for record in self.records if record["retained"]]
-        # analysis_include is a non-destructive analysis-ready flag: rows needing review for
-        # invalid/excluded/sentinel values or key conflicts are marked false (never deleted).
-        row_blockers: dict[str, list[str]] = {}
-        blocking_codes = {"primary_key_conflict", "missing_primary_key"}
-        for issue in self.issues:
-            if issue["code"] in blocking_codes:
-                for token in str(issue.get("source_row", "")).split(";"):
-                    if token.strip():
-                        row_blockers.setdefault(token.strip(), []).append(issue["code"])
-        blocking_statuses = {"invalid_storage", "invalid_unit", "suspected_sentinel", "excluded_physical_violation"}
-        for record in retained_records:
-            reasons = list(row_blockers.get(str(record["source_row"]), []))
-            for _, observation in record["obs"].items():
-                if observation["cleaned_status"] in blocking_statuses:
-                    reasons.append(observation["cleaned_status"])
-            record["clean"]["__analysis_include"] = "false" if reasons else "true"
-            record["clean"]["__analysis_reason_code"] = ";".join(dict.fromkeys(reasons)) if reasons else "ok"
         write_csv(output_dir / "cleaned.csv", cleaned_fields, [record["clean"] for record in retained_records])
         write_csv(output_dir / "raw_values.csv", ["source_row", "source_line", "field", "raw_value"], self.raw_rows)
-        obs_fields = ["source_row", "source_line", "field", "source_field", "raw_value", "raw_status", "cleaned_value", "cleaned_status", "qualifier", "limit_value", "exact_value", "source_unit", "target_unit", "conversion_factor", "conversion_offset", "datetime_format", "timezone_from", "timezone_to", "retained", "duplicate_group_id"]
+        obs_fields = ["source_row", "source_line", "field", "source_field", "raw_value", "raw_status", "cleaned_value", "cleaned_status", "qualifier", "limit_value", "source_unit", "target_unit", "conversion_factor", "conversion_offset", "datetime_format", "timezone_from", "timezone_to", "retained", "duplicate_group_id"]
         write_csv(output_dir / "observations.csv", obs_fields, self.observations)
         # Add empty/all-missing findings after actual cleaned rows are known.
         if not retained_records:
@@ -1071,7 +897,7 @@ class Run:
         for index, change in enumerate(self.changes, 1):
             changes.append({"change_id": f"C{index:06d}", **change})
         write_csv(output_dir / "change_log.csv", change_fields, changes)
-        duplicate_fields = ["duplicate_group_id", "kind", "key_json", "member_source_rows", "retained_source_rows", "dropped_source_rows", "conflict_fields", "evidence_json", "retention_reason"]
+        duplicate_fields = ["duplicate_group_id", "kind", "key_json", "member_source_rows", "retained_source_rows", "dropped_source_rows", "conflict_fields", "evidence_json"]
         write_csv(output_dir / "duplicates.csv", duplicate_fields, self.duplicate_rows)
         issue_fields = ["issue_id", "severity", "scope", "source_row", "field", "code", "message", "raw_value", "evidence_json", "resolution", "decision_id", "resolution_class"]
         issues = []
@@ -1200,7 +1026,7 @@ def main(argv=None) -> int:
         input_hash = sha256_file(input_path)
         rules_hash = sha256_file(rules_path)
         result["sources"] = [{"role": "input_csv", "path": str(input_path), "sha256": input_hash}, {"role": "rules_json", "path": str(rules_path), "sha256": rules_hash}]
-        result["reproducibility"] = {"input_sha256": input_hash, "rules_sha256": rules_hash, "script_sha256": sha256_file(Path(__file__).resolve()), "python_version": platform.python_version(), "random_seed": None}
+        result["reproducibility"] = {"input_sha256": input_hash, "rules_sha256": rules_hash, "script_sha256": sha256_file(Path(__file__).resolve()), "python_version": platform.python_version()}
         write_json(args.output_dir / "result.json", result)
         rules = validate_rules(read_json_strict(rules_path))
         text, encoding = decode_input(input_path, rules["input"])
@@ -1226,7 +1052,6 @@ def main(argv=None) -> int:
             "input": {"path": str(input_path), "sha256": input_hash, "encoding": encoding, "delimiter": delimiter},
             "rules": {"path": str(rules_path), "sha256": rules_hash},
             "software": {"script": "scripts/clean_csv.py", "script_sha256": sha256_file(Path(__file__).resolve()), "python_version": platform.python_version()},
-            "random_seed": None,
             "reproduce_command": ["python3", "scripts/clean_csv.py", "--input", "<input.csv>", "--rules", "<rules.json>", "--output-dir", "<output-dir>", "--case-id", args.case_id],
             "workorder": rules["workorder"], "aggregate_transcription": rules["aggregate_transcription"],
             "artifacts": artifact_hashes,

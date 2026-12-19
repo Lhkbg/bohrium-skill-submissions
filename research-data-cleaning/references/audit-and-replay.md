@@ -85,12 +85,3 @@ Refuses (exit 1) if the rules file or any core artifact hash differs from the ma
 
 Replay verification is optional under tight budgets; when skipped, record it as
 unknown, never as passed.
-
-
-## v3 notes
-
-- `profile_csv.py` additionally reports `whitespace_only_cells`, `candidate_sentinel_literals` per column and top-level `key_candidates` (raw-unique single columns/pairs) — all observations, never decisions.
-- `cleaned.csv` carries `__analysis_include`/`__analysis_reason_code` and numeric `__exact` columns; `observations.csv` carries `exact_value`; `duplicates.csv` carries `retention_reason`. The validator checks `raw × factor + offset == exact_value` and `cleaned == round(exact_value)` when `--input/--rules` are supplied, and compares `__exact` between observations and wide rows.
-- `profile.json` records `input.header` (original column order) so `draft_rules.py` keeps input order even though JSON keys are sorted.
-- The validator recomputes `__analysis_include` / `__analysis_reason_code` from exported issues (key conflicts, missing key) plus blocking observation statuses (invalid_storage/invalid_unit/suspected_sentinel/excluded_physical_violation), so the non-destructive filter flag cannot drift from the evidence.
-- Replay hashes still cover the same 9 core files (their content now includes the new columns). Companion files (`field_issue_list.csv`, `downstream_readiness.*`, `chart_recommendations.csv`, `imputation_policy.csv`, `outlier_decisions.csv`, `accounting_waterfall.*`, `cleaned.schema.json`, `pipeline_summary.json`, `imputed.csv`) are advisory and intentionally outside the replay hash set.

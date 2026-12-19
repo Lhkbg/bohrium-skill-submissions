@@ -82,7 +82,6 @@ def main(argv=None) -> int:
                 "cells": n,
                 "blank_count": blanks,
                 "blank_rate": round(blanks / n, 6) if n else None,
-                "whitespace_only_cells": sum(1 for v in literals if v != "" and v.strip() == ""),
                 "distinct_count": len(inventory),
                 "uniqueness_ratio": round(len(inventory) / n, 6) if n else None,
                 "numeric_parse_rate": round(parsed / n, 6) if n else None,
@@ -93,7 +92,6 @@ def main(argv=None) -> int:
                 "nonnumeric_literals_top": [{"literal": v, "count": c} for v, c in nonnumeric.most_common(args.max_literals)],
                 "candidate_missing_tokens": sorted({v.strip() for v in literals if v.strip().casefold() in {"na", "n/a", "null", "none", "nan", "-", ""}}),
                 "candidate_censoring_literals": sorted({v.strip() for v in literals if v.strip().casefold() in {"nd", "n.d.", "not detected", "<lod", "<loq", "bd", "below limit", ">uloq", "above limit"} or v.strip().startswith(("<", ">", "≤", "≥"))}),
-                "candidate_sentinel_literals": sorted({v.strip() for v in literals if v.strip() in {"-999", "-9999", "9999", "-99999", "99999"}}),
             }
             if numbers:
                 q1, q3 = quantile(numbers, Decimal("0.25")), quantile(numbers, Decimal("0.75"))
@@ -110,31 +108,6 @@ def main(argv=None) -> int:
             columns[name] = col
         full_rows = Counter(tuple(record["raw"].get(h, "") for h in header) for record in records)
         exact_dup_groups = [{"row_values": list(k), "count": c} for k, c in full_rows.items() if c > 1]
-        # Candidate-key inference (observations only): single columns and pairs that are unique
-        # and blank-free on the raw literals; the declared key must still come from the workorder.
-        key_candidates = []
-        if 0 < len(records) <= 2000 and header:
-            candidate_cols = [h for h in header if columns[h]["distinct_count"] > 1][:12]
-
-            def _unique(names):
-                seen = set()
-                blanks_here = 0
-                for rec in records:
-                    vals = tuple(rec["raw"].get(n, "").strip() for n in names)
-                    if any(v == "" for v in vals):
-                        blanks_here += 1
-                    seen.add(vals)
-                return len(seen) == len(records) and blanks_here == 0
-
-            for name in candidate_cols:
-                if _unique([name]):
-                    key_candidates.append({"fields": [name], "kind": "single_raw_unique"})
-            for i, left in enumerate(candidate_cols):
-                for right in candidate_cols[i + 1:]:
-                    if len(key_candidates) >= 20:
-                        break
-                    if _unique([left, right]):
-                        key_candidates.append({"fields": [left, right], "kind": "pair_raw_unique"})
         profile = {
             "schema_version": "1.0",
             "case_id": args.case_id,
@@ -142,12 +115,10 @@ def main(argv=None) -> int:
             "policy": "observe only; zero modifications; observations and candidate hypotheses, not decisions",
             "input": {"path": str(source), "sha256": input_hash, "bytes": source.stat().st_size,
                       "encoding_selected": encoding, "encoding_candidates_tried": inp["encoding_candidates"],
-                      "delimiter_selected": delimiter, "rows": len(records), "columns": len(header),
-                      "header": header},
+                      "delimiter_selected": delimiter, "rows": len(records), "columns": len(header)},
             "header_anomalies": {"empty_names": sum(1 for h in header if h == ""), "duplicate_names": len(header) - len(set(header)),
                                  "ragged_rows_padded": sum(1 for i in dataset_issues if i["code"] == "malformed_row_padded")},
             "columns": columns,
-            "key_candidates": key_candidates,
             "exact_full_row_duplicate_groups": exact_dup_groups,
             "dataset_issues_observed": dataset_issues,
             "engine_script_sha256": engine.sha256_file(Path(engine.__file__)),
